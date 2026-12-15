@@ -318,6 +318,7 @@ dependencies = [
 name = "aurelion-desktop"
 version = "0.1.0"
 dependencies = [
+ "aurelion-core",
  "aurelion-ui-model",
  "gpui-fast",
  "gpui-fast-platform",
