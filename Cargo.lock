@@ -293,6 +293,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "aurelion-core",
+ "aurelion-memory",
+ "aurelion-semantic",
+ "aurelion-voice",
  "serde_json",
 ]
 
@@ -355,6 +358,7 @@ name = "aurelion-semantic"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 

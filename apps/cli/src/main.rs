@@ -1,8 +1,12 @@
 use std::io::{self, BufRead, Write};
+use std::path::PathBuf;
 use std::process::Command as ProcessCommand;
 
 use anyhow::{Context, Result};
 use aurelion_core::{Command, DesktopPlan, ScreenBounds};
+use aurelion_memory::MemoryStore;
+use aurelion_semantic::{SemanticGraph, capture_frontmost};
+use aurelion_voice::LocalWhisper;
 use serde_json::{Value, json};
 
 fn main() -> Result<()> {
@@ -15,6 +19,33 @@ fn main() -> Result<()> {
             let parsed = Command::parse(&command).context("failed to parse command")?;
             println!("{}", serde_json::to_string_pretty(&parsed)?);
         }
+        Some("observe") => {
+            let max_nodes = args
+                .get(1)
+                .and_then(|value| value.parse::<usize>().ok())
+                .unwrap_or(60);
+            let snapshot = capture_frontmost(1, max_nodes)?;
+            let graph = SemanticGraph::from_snapshot(snapshot.clone())?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({
+                    "application": snapshot.application,
+                    "window": snapshot.window,
+                    "node_count": snapshot.nodes.len(),
+                    "compact": graph.compact_text(max_nodes),
+                }))?
+            );
+        }
+        Some("transcribe") => {
+            let audio = args.get(1).context("missing audio path")?;
+            let model = args
+                .get(2)
+                .map(PathBuf::from)
+                .unwrap_or_else(default_whisper_model);
+            let whisper = LocalWhisper::new("whisper-cli", model);
+            println!("{}", whisper.transcribe(audio)?);
+        }
+        Some("memory") => handle_memory_cli(&args[1..])?,
         Some("mcp") => run_mcp(io::stdin().lock(), io::stdout().lock())?,
         Some(other) => anyhow::bail!("unknown command: {other}"),
     }
@@ -23,8 +54,57 @@ fn main() -> Result<()> {
 
 fn print_help() {
     println!(
-        "Aurelion\n\nUsage:\n  aurelion desktop\n  aurelion parse '<command>'\n  aurelion mcp\n"
+        "Aurelion\n\nUsage:\n  aurelion desktop\n  aurelion parse '<command>'\n  aurelion observe [max_nodes]\n  aurelion transcribe <audio.wav> [model.bin]\n  aurelion memory add <kind> <text>\n  aurelion memory search <query>\n  aurelion mcp\n"
     );
+}
+
+fn default_data_dir() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(".aurelion")
+}
+
+fn default_whisper_model() -> PathBuf {
+    default_data_dir()
+        .join("models")
+        .join("ggml-tiny.en-q5_1.bin")
+}
+
+fn open_default_memory() -> Result<MemoryStore> {
+    let dir = default_data_dir();
+    std::fs::create_dir_all(&dir)?;
+    Ok(MemoryStore::open(dir.join("memory.db"))?)
+}
+
+fn handle_memory_cli(args: &[String]) -> Result<()> {
+    let store = open_default_memory()?;
+    match args.first().map(String::as_str) {
+        Some("add") => {
+            let kind = args.get(1).context("missing memory kind")?;
+            let content = args.get(2..).context("missing memory content")?.join(" ");
+            let id = store.remember(kind, &content, 70)?;
+            println!("{}", json!({ "id": id, "kind": kind, "content": content }));
+        }
+        Some("search") => {
+            let query = args.get(1..).context("missing search query")?.join(" ");
+            let hits = store.search(&query, 10)?;
+            let out: Vec<Value> = hits
+                .into_iter()
+                .map(|m| {
+                    json!({
+                        "id": m.id,
+                        "kind": m.kind,
+                        "content": m.content,
+                        "importance": m.importance,
+                    })
+                })
+                .collect();
+            println!("{}", serde_json::to_string_pretty(&out)?);
+        }
+        _ => anyhow::bail!("usage: aurelion memory <add|search> ..."),
+    }
+    Ok(())
 }
 
 fn launch_desktop() -> Result<()> {
@@ -113,6 +193,30 @@ fn tools_list() -> Value {
                     "required": ["plan", "width", "height"],
                     "additionalProperties": false
                 }
+            },
+            {
+                "name": "observe_frontmost",
+                "description": "Capture the frontmost window as a compact Semantic Screen Graph without vision.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "max_nodes": { "type": "integer", "minimum": 1, "maximum": 500 }
+                    },
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "memory_search",
+                "description": "Search Aurelion's persistent local FTS5 memory store.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "query": { "type": "string" },
+                        "limit": { "type": "integer", "minimum": 1, "maximum": 50 }
+                    },
+                    "required": ["query"],
+                    "additionalProperties": false
+                }
             }
         ]
     })
@@ -149,6 +253,45 @@ fn call_tool(params: &Value) -> Result<Value, String> {
             plan.validate(ScreenBounds { width, height })
                 .map_err(|error| error.to_string())?;
             json!({ "valid": true })
+        }
+        "observe_frontmost" => {
+            let max_nodes = arguments
+                .get("max_nodes")
+                .and_then(Value::as_u64)
+                .and_then(|value| usize::try_from(value).ok())
+                .unwrap_or(60);
+            let snapshot = capture_frontmost(1, max_nodes).map_err(|error| error.to_string())?;
+            let graph = SemanticGraph::from_snapshot(snapshot.clone())
+                .map_err(|error| error.to_string())?;
+            json!({
+                "application": snapshot.application,
+                "window": snapshot.window,
+                "node_count": snapshot.nodes.len(),
+                "compact": graph.compact_text(max_nodes),
+            })
+        }
+        "memory_search" => {
+            let query = arguments
+                .get("query")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "query must be a string".to_string())?;
+            let limit = arguments
+                .get("limit")
+                .and_then(Value::as_u64)
+                .and_then(|value| usize::try_from(value).ok())
+                .unwrap_or(10);
+            let store = open_default_memory().map_err(|error| error.to_string())?;
+            let hits = store
+                .search(query, limit)
+                .map_err(|error| error.to_string())?;
+            json!({
+                "results": hits.into_iter().map(|m| json!({
+                    "id": m.id,
+                    "kind": m.kind,
+                    "content": m.content,
+                    "importance": m.importance,
+                })).collect::<Vec<_>>()
+            })
         }
         _ => return Err(format!("unknown tool: {name}")),
     };
@@ -192,7 +335,7 @@ mod tests {
             "method": "tools/list"
         }))
         .unwrap();
-        assert_eq!(response["result"]["tools"].as_array().unwrap().len(), 2);
+        assert_eq!(response["result"]["tools"].as_array().unwrap().len(), 4);
     }
 
     #[test]

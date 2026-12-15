@@ -1,4 +1,8 @@
+pub mod capture;
+
 use std::collections::{BTreeMap, BTreeSet};
+
+pub use capture::{CaptureError, capture_frontmost};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;

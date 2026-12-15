@@ -8,6 +8,9 @@ rust-version.workspace = true
 
 [dependencies]
 aurelion-core = { path = "../../crates/core" }
+aurelion-memory = { path = "../../crates/memory" }
+aurelion-semantic = { path = "../../crates/semantic" }
+aurelion-voice = { path = "../../crates/voice" }
 anyhow.workspace = true
 serde_json.workspace = true
 
