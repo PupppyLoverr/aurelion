@@ -1,33 +1,25 @@
 use aurelion_integrations::OpenUiNode;
 use aurelion_ui_model::ThemePalette;
-use gpui::{AnyElement, div, prelude::*, px, rgba};
+use gpui::{AnyElement, FontWeight, div, prelude::*, px, rgba};
 
 /// Renders a validated `OpenUiNode` tree natively into `gpui-fast` elements
 /// with strict minimalist restraint (no gradients, no decorative clutter).
 pub fn render_openui_node(node: &OpenUiNode, palette: ThemePalette) -> AnyElement {
     match node {
         OpenUiNode::Text { text } => div()
-            .text_size(px(13.0))
+            .text_size(px(14.0))
             .text_color(rgba(palette.text))
             .child(text.clone())
             .into_any_element(),
 
         OpenUiNode::Card { title, children } => {
-            let mut card = div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .p_3()
-                .rounded_lg()
-                .bg(rgba(palette.input))
-                .border_1()
-                .border_color(rgba(palette.border))
-                .child(
-                    div()
-                        .text_size(px(13.0))
-                        .text_color(rgba(palette.text))
-                        .child(title.clone()),
-                );
+            let mut card = div().flex().flex_col().gap(px(10.0)).child(
+                div()
+                    .text_size(px(13.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgba(palette.muted_text))
+                    .child(title.clone()),
+            );
             for child in children {
                 card = card.child(render_openui_node(child, palette));
             }
@@ -38,9 +30,11 @@ pub fn render_openui_node(node: &OpenUiNode, palette: ThemePalette) -> AnyElemen
             let mut table = div()
                 .flex()
                 .flex_col()
-                .gap_1()
-                .p_2()
-                .rounded_md()
+                .gap(px(4.0))
+                .px_3()
+                .py_2()
+                .rounded(px(12.0))
+                .bg(rgba(palette.input))
                 .border_1()
                 .border_color(rgba(palette.border));
 
@@ -54,7 +48,8 @@ pub fn render_openui_node(node: &OpenUiNode, palette: ThemePalette) -> AnyElemen
                 header = header.child(
                     div()
                         .flex_1()
-                        .text_size(px(12.0))
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::MEDIUM)
                         .text_color(rgba(palette.muted_text))
                         .child(col.clone()),
                 );
@@ -62,12 +57,12 @@ pub fn render_openui_node(node: &OpenUiNode, palette: ThemePalette) -> AnyElemen
             table = table.child(header);
 
             for row in rows {
-                let mut row_el = div().flex().gap_3().py_1();
+                let mut row_el = div().flex().gap_3().py(px(3.0));
                 for cell in row {
                     row_el = row_el.child(
                         div()
                             .flex_1()
-                            .text_size(px(12.0))
+                            .text_size(px(13.0))
                             .text_color(rgba(palette.text))
                             .child(cell.clone()),
                     );
@@ -94,17 +89,21 @@ pub fn render_openui_node(node: &OpenUiNode, palette: ThemePalette) -> AnyElemen
                 .items_center()
                 .justify_between()
                 .gap_3()
-                .p_2()
-                .rounded_md()
+                .px_3()
+                .py(px(10.0))
+                .rounded(px(12.0))
+                .bg(rgba(palette.input))
                 .border_1()
                 .border_color(rgba(palette.border))
                 .child(
                     div()
                         .flex()
                         .flex_col()
+                        .gap(px(2.0))
                         .child(
                             div()
-                                .text_size(px(13.0))
+                                .text_size(px(13.5))
+                                .font_weight(FontWeight::MEDIUM)
                                 .text_color(rgba(palette.text))
                                 .child(title.clone()),
                         )
@@ -118,11 +117,12 @@ pub fn render_openui_node(node: &OpenUiNode, palette: ThemePalette) -> AnyElemen
                 .child(
                     div()
                         .px_3()
-                        .py_1()
-                        .rounded_md()
+                        .py(px(6.0))
+                        .rounded_full()
                         .bg(rgba(button_bg))
-                        .text_size(px(12.0))
-                        .text_color(rgba(0x0b0d10ff))
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgba(0xffffffff))
                         .child(confirm_label.clone()),
                 )
                 .into_any_element()
@@ -140,20 +140,21 @@ pub fn render_openui_node(node: &OpenUiNode, palette: ThemePalette) -> AnyElemen
                         .flex()
                         .items_center()
                         .justify_between()
-                        .px_2()
+                        .px_3()
                         .py_1()
-                        .rounded_md()
+                        .rounded(px(10.0))
+                        .bg(rgba(palette.input))
                         .border_1()
                         .border_color(rgba(palette.border))
                         .child(
                             div()
-                                .text_size(px(12.0))
+                                .text_size(px(12.5))
                                 .text_color(rgba(palette.muted_text))
                                 .child(field.label.clone()),
                         )
                         .child(
                             div()
-                                .text_size(px(12.0))
+                                .text_size(px(12.5))
                                 .text_color(rgba(palette.text))
                                 .child(field.value.clone().unwrap_or_else(|| "—".into())),
                         ),
@@ -163,11 +164,12 @@ pub fn render_openui_node(node: &OpenUiNode, palette: ThemePalette) -> AnyElemen
                 div()
                     .self_end()
                     .px_3()
-                    .py_1()
-                    .rounded_md()
+                    .py(px(6.0))
+                    .rounded_full()
                     .bg(rgba(palette.accent))
-                    .text_size(px(12.0))
-                    .text_color(rgba(0x0b0d10ff))
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgba(0xffffffff))
                     .child(submit_label.clone()),
             )
             .into_any_element()

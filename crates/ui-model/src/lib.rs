@@ -47,12 +47,12 @@ impl ThemeKind {
     pub fn palette(self) -> ThemePalette {
         match self {
             Self::LiquidGlass => ThemePalette {
-                surface: 0x1c1e22d9,
-                input: 0xffffff0f,
-                border: 0xffffff28,
-                text: 0xf7f8faff,
-                muted_text: 0xffffff8a,
-                accent: 0x1ca3ecff,
+                surface: 0x1e2024e6,
+                input: 0xffffff12,
+                border: 0xffffff24,
+                text: 0xf5f7faff,
+                muted_text: 0xa0a7b4ff,
+                accent: 0x1ea3ecff,
             },
             Self::FrostedGlass => ThemePalette {
                 surface: 0xeef2f5d9,
@@ -125,9 +125,9 @@ impl Default for Appearance {
     fn default() -> Self {
         Self {
             theme: ThemeKind::LiquidGlass,
-            blur: 72,
-            opacity: 78,
-            radius: 24.0,
+            blur: 80,
+            opacity: 88,
+            radius: 22.0,
         }
     }
 }
