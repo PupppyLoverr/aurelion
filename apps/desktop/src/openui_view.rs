@@ -2,6 +2,17 @@ use aurelion_integrations::OpenUiNode;
 use aurelion_ui_model::ThemePalette;
 use gpui::{AnyElement, FontWeight, div, prelude::*, px, rgba};
 
+fn contrast_on(bg: u32) -> u32 {
+    let r = (bg >> 24) & 0xff;
+    let g = (bg >> 16) & 0xff;
+    let b = (bg >> 8) & 0xff;
+    if r * 299 + g * 587 + b * 114 > 150_000 {
+        0x0e1014ff
+    } else {
+        0xffffffff
+    }
+}
+
 /// Renders a validated `OpenUiNode` tree natively into `gpui-fast` elements
 /// with Linear/Apple editorial restraint: hairline dividers, zero nested-box clutter.
 pub fn render_openui_node(node: &OpenUiNode, palette: ThemePalette) -> AnyElement {
@@ -104,6 +115,8 @@ pub fn render_openui_node(node: &OpenUiNode, palette: ThemePalette) -> AnyElemen
                     div()
                         .flex()
                         .flex_col()
+                        .flex_1()
+                        .min_w_0()
                         .gap(px(2.0))
                         .child(
                             div()
@@ -121,13 +134,14 @@ pub fn render_openui_node(node: &OpenUiNode, palette: ThemePalette) -> AnyElemen
                 )
                 .child(
                     div()
+                        .flex_shrink_0()
                         .px(px(14.0))
                         .py(px(7.0))
                         .rounded_full()
                         .bg(rgba(button_bg))
                         .text_size(px(12.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgba(0xffffffff))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgba(contrast_on(button_bg)))
                         .child(confirm_label.clone()),
                 )
                 .into_any_element()
@@ -171,8 +185,8 @@ pub fn render_openui_node(node: &OpenUiNode, palette: ThemePalette) -> AnyElemen
                     .rounded_full()
                     .bg(rgba(palette.accent))
                     .text_size(px(12.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgba(0xffffffff))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgba(contrast_on(palette.accent)))
                     .child(submit_label.clone()),
             )
             .into_any_element()

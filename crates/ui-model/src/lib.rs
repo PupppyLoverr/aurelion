@@ -71,12 +71,12 @@ impl ThemeKind {
                 accent: 0x66aefcff,
             },
             Self::Black => ThemePalette {
-                surface: 0x151619ff,
-                input: 0x202227ff,
-                border: 0x2b2e35ff,
+                surface: 0x0e1014ff,
+                input: 0x1b1e26ff,
+                border: 0xffffff1c,
                 text: 0xf4f5f7ff,
-                muted_text: 0x868c98ff,
-                accent: 0x1ea3ecff,
+                muted_text: 0x858b98ff,
+                accent: 0xf4f5f7ff,
             },
             Self::Normal => ThemePalette {
                 surface: 0xf5f5f5ff,
@@ -127,7 +127,7 @@ impl Default for Appearance {
             theme: ThemeKind::Black,
             blur: 0,
             opacity: 100,
-            radius: 22.0,
+            radius: 18.0,
         }
     }
 }

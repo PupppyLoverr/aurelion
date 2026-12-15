@@ -24,9 +24,9 @@ use gpui_platform::application;
 
 use crate::openui_view::render_openui_node;
 
-const PILL_WIDTH: f32 = 512.0;
-const PILL_HEIGHT: f32 = 58.0;
-const CARD_GAP: f32 = 10.0;
+const PILL_WIDTH: f32 = 472.0;
+const PILL_HEIGHT: f32 = 54.0;
+const CARD_GAP: f32 = 9.0;
 const BOTTOM_MARGIN: f32 = 96.0;
 
 #[cfg(target_os = "macos")]
@@ -441,21 +441,26 @@ impl Focusable for PillWindow {
     }
 }
 
-fn waveform_bars(listening: bool) -> impl IntoElement {
-    let heights = if listening {
-        [9.0, 18.0, 13.0, 20.0, 9.0]
+fn contrast_on(bg: u32) -> u32 {
+    let r = (bg >> 24) & 0xff;
+    let g = (bg >> 16) & 0xff;
+    let b = (bg >> 8) & 0xff;
+    if r * 299 + g * 587 + b * 114 > 150_000 {
+        0x0e1014ff
     } else {
-        [6.0, 12.0, 18.0, 12.0, 6.0]
+        0xffffffff
+    }
+}
+
+fn waveform_bars(listening: bool, bar_color: u32) -> impl IntoElement {
+    let heights = if listening {
+        [8.0, 16.0, 12.0, 18.0, 8.0]
+    } else {
+        [6.0, 12.0, 17.0, 12.0, 6.0]
     };
     let mut row = div().flex().items_center().justify_center().gap(px(2.5));
     for h in heights {
-        row = row.child(
-            div()
-                .w(px(2.5))
-                .h(px(h))
-                .rounded_full()
-                .bg(rgba(0xffffffff)),
-        );
+        row = row.child(div().w(px(2.5)).h(px(h)).rounded_full().bg(rgba(bar_color)));
     }
     row
 }
@@ -483,7 +488,7 @@ impl Render for PillWindow {
             .w_full()
             .h_full()
             .pl(px(18.0))
-            .pr(px(9.0))
+            .pr(px(8.0))
             .rounded(px(PILL_HEIGHT / 2.0))
             .bg(rgba(surface))
             .border_1()
@@ -517,7 +522,7 @@ impl Render for PillWindow {
             .child(
                 div()
                     .flex_1()
-                    .text_size(px(16.0))
+                    .text_size(px(15.0))
                     .text_color(rgba(if draft.is_empty() {
                         palette.muted_text
                     } else {
@@ -533,7 +538,7 @@ impl Render for PillWindow {
                 div()
                     .id("voice-button")
                     .cursor_pointer()
-                    .size(px(40.0))
+                    .size(px(38.0))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -551,7 +556,7 @@ impl Render for PillWindow {
                             cx.notify();
                         }),
                     )
-                    .child(waveform_bars(listening)),
+                    .child(waveform_bars(listening, contrast_on(palette.accent))),
             )
     }
 }
@@ -595,11 +600,11 @@ impl Render for CardWindow {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(9.0))
-                    .child(div().size(px(8.0)).rounded_full().bg(rgba(palette.accent)))
+                    .gap(px(8.0))
+                    .child(div().size(px(7.0)).rounded_full().bg(rgba(palette.accent)))
                     .child(
                         div()
-                            .text_size(px(13.5))
+                            .text_size(px(13.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgba(palette.text))
                             .child("Aurelion"),
@@ -649,9 +654,9 @@ impl Render for CardWindow {
             .gap(px(10.0))
             .w_full()
             .h_full()
-            .px(px(20.0))
-            .py(px(16.0))
-            .rounded(px(22.0))
+            .px(px(18.0))
+            .py(px(15.0))
+            .rounded(px(18.0))
             .bg(rgba(surface))
             .border_1()
             .border_color(rgba(palette.border))
@@ -712,8 +717,8 @@ impl Render for CardWindow {
                     .child(text),
             );
         } else if panel == ActivePanel::Settings {
-            let track_bg = 0x0d0e11ff;
-            let active_bg = 0x2a2d35ff;
+            let track_bg = 0x08090cff;
+            let active_bg = 0x242834ff;
             let current_space = m.state.space;
             let current_mode = m.state.mode;
 
