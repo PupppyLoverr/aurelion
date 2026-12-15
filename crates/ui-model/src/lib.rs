@@ -71,12 +71,12 @@ impl ThemeKind {
                 accent: 0x66aefcff,
             },
             Self::Black => ThemePalette {
-                surface: 0x050505ff,
-                input: 0x111111ff,
-                border: 0x2a2a2aff,
-                text: 0xffffffff,
-                muted_text: 0xa0a0a0ff,
-                accent: 0xffffffff,
+                surface: 0x1c1d20ff,
+                input: 0x2a2c31ff,
+                border: 0x353840ff,
+                text: 0xf5f6f8ff,
+                muted_text: 0x9aa0acff,
+                accent: 0x1ea3ecff,
             },
             Self::Normal => ThemePalette {
                 surface: 0xf5f5f5ff,
@@ -124,9 +124,9 @@ pub enum AppearanceError {
 impl Default for Appearance {
     fn default() -> Self {
         Self {
-            theme: ThemeKind::LiquidGlass,
-            blur: 80,
-            opacity: 88,
+            theme: ThemeKind::Black,
+            blur: 0,
+            opacity: 100,
             radius: 22.0,
         }
     }
@@ -237,6 +237,6 @@ mod tests {
         assert_eq!(history.current().theme, ThemeKind::Acrylic);
         assert_eq!(history.current().effective_surface() & 0xff, 127);
         assert!(history.undo());
-        assert_eq!(history.current().theme, ThemeKind::LiquidGlass);
+        assert_eq!(history.current().theme, Appearance::default().theme);
     }
 }

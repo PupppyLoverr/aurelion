@@ -113,9 +113,9 @@ impl AurelionModel {
         }
         match self.panel {
             ActivePanel::None => None,
-            ActivePanel::Response => Some(112.0),
-            ActivePanel::Settings => Some(216.0),
-            ActivePanel::OpenUi => Some(304.0),
+            ActivePanel::Response => Some(110.0),
+            ActivePanel::Settings => Some(172.0),
+            ActivePanel::OpenUi => Some(300.0),
         }
     }
 
@@ -146,7 +146,7 @@ impl AurelionModel {
                         is_resizable: false,
                         is_minimizable: false,
                         focus: false,
-                        window_background: WindowBackgroundAppearance::Blurred,
+                        window_background: WindowBackgroundAppearance::Transparent,
                         ..Default::default()
                     },
                     move |_, cx| cx.new(|_| CardWindow { model }),
@@ -183,31 +183,6 @@ impl AurelionModel {
         let mut next = self.state.appearance.clone();
         next.theme = theme;
         if self.history.apply(next).is_ok() {
-            self.state.appearance = self.history.current().clone();
-            self.save_config();
-        }
-    }
-
-    fn adjust_opacity(&mut self, delta: i16) {
-        let mut next = self.state.appearance.clone();
-        next.opacity = (i16::from(next.opacity) + delta).clamp(35, 100) as u8;
-        if self.history.apply(next).is_ok() {
-            self.state.appearance = self.history.current().clone();
-            self.save_config();
-        }
-    }
-
-    fn adjust_blur(&mut self, delta: i16) {
-        let mut next = self.state.appearance.clone();
-        next.blur = (i16::from(next.blur) + delta).clamp(0, 100) as u8;
-        if self.history.apply(next).is_ok() {
-            self.state.appearance = self.history.current().clone();
-            self.save_config();
-        }
-    }
-
-    fn undo_appearance(&mut self) {
-        if self.history.undo() {
             self.state.appearance = self.history.current().clone();
             self.save_config();
         }
@@ -625,8 +600,6 @@ impl Render for CardWindow {
         let response_text = m.response_text.clone();
         let openui_card = m.openui_card.clone();
         let active_theme = m.state.appearance.theme;
-        let opacity = m.state.appearance.opacity;
-        let blur = m.state.appearance.blur;
         let active_harness = m.config.active_harness.clone();
         let openui_enabled = m.config.openui_enabled;
         let vision_allowed = m.config.vision_allowed;
@@ -652,24 +625,6 @@ impl Render for CardWindow {
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgba(palette.text))
                             .child("aurelion"),
-                    )
-                    .child(
-                        div()
-                            .id("card-space-label")
-                            .cursor_pointer()
-                            .text_size(px(12.0))
-                            .text_color(rgba(palette.muted_text))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, _, cx| {
-                                    this.model.update(cx, |m, cx| {
-                                        m.cycle_space();
-                                        cx.notify();
-                                    });
-                                    cx.notify();
-                                }),
-                            )
-                            .child(format!("·  {space} · {mode}")),
                     ),
             )
             .child(
@@ -852,120 +807,16 @@ impl Render for CardWindow {
                 );
             }
 
-            let controls_row = div()
+            let toggles_row = div()
                 .flex()
                 .items_center()
-                .justify_between()
+                .gap(px(8.0))
                 .child(
                     div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(
-                            div()
-                                .text_size(px(12.5))
-                                .text_color(rgba(palette.muted_text))
-                                .child(format!("Opacity {opacity}%")),
-                        )
-                        .child(
-                            div()
-                                .id("op-minus")
-                                .cursor_pointer()
-                                .px_2()
-                                .py(px(2.0))
-                                .rounded(px(6.0))
-                                .bg(rgba(palette.input))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.model.update(cx, |m, cx| {
-                                            m.adjust_opacity(-10);
-                                            cx.notify();
-                                        });
-                                        cx.notify();
-                                    }),
-                                )
-                                .child("-"),
-                        )
-                        .child(
-                            div()
-                                .id("op-plus")
-                                .cursor_pointer()
-                                .px_2()
-                                .py(px(2.0))
-                                .rounded(px(6.0))
-                                .bg(rgba(palette.input))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.model.update(cx, |m, cx| {
-                                            m.adjust_opacity(10);
-                                            cx.notify();
-                                        });
-                                        cx.notify();
-                                    }),
-                                )
-                                .child("+"),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(
-                            div()
-                                .text_size(px(12.5))
-                                .text_color(rgba(palette.muted_text))
-                                .child(format!("Blur {blur}%")),
-                        )
-                        .child(
-                            div()
-                                .id("blur-minus")
-                                .cursor_pointer()
-                                .px_2()
-                                .py(px(2.0))
-                                .rounded(px(6.0))
-                                .bg(rgba(palette.input))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.model.update(cx, |m, cx| {
-                                            m.adjust_blur(-10);
-                                            cx.notify();
-                                        });
-                                        cx.notify();
-                                    }),
-                                )
-                                .child("-"),
-                        )
-                        .child(
-                            div()
-                                .id("blur-plus")
-                                .cursor_pointer()
-                                .px_2()
-                                .py(px(2.0))
-                                .rounded(px(6.0))
-                                .bg(rgba(palette.input))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.model.update(cx, |m, cx| {
-                                            m.adjust_blur(10);
-                                            cx.notify();
-                                        });
-                                        cx.notify();
-                                    }),
-                                )
-                                .child("+"),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("undo-ui")
+                        .id("toggle-space")
                         .cursor_pointer()
                         .px(px(10.0))
-                        .py(px(4.0))
+                        .py(px(5.0))
                         .rounded(px(8.0))
                         .bg(rgba(palette.input))
                         .text_size(px(12.0))
@@ -973,19 +824,14 @@ impl Render for CardWindow {
                             MouseButton::Left,
                             cx.listener(|this, _, _, cx| {
                                 this.model.update(cx, |m, cx| {
-                                    m.undo_appearance();
+                                    m.cycle_space();
                                     cx.notify();
                                 });
                                 cx.notify();
                             }),
                         )
-                        .child("Undo"),
-                );
-
-            let toggles_row = div()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
+                        .child(space),
+                )
                 .child(
                     div()
                         .id("toggle-mode")
@@ -1005,7 +851,7 @@ impl Render for CardWindow {
                                 cx.notify();
                             }),
                         )
-                        .child(format!("Control: {mode}")),
+                        .child(mode),
                 )
                 .child(
                     div()
@@ -1027,10 +873,7 @@ impl Render for CardWindow {
                                 cx.notify();
                             }),
                         )
-                        .child(format!(
-                            "OpenUI: {}",
-                            if openui_enabled { "On" } else { "Off" }
-                        )),
+                        .child(if openui_enabled { "OpenUI" } else { "Plain" }),
                 )
                 .child(
                     div()
@@ -1052,21 +895,10 @@ impl Render for CardWindow {
                                 cx.notify();
                             }),
                         )
-                        .child(format!(
-                            "Vision: {}",
-                            if vision_allowed {
-                                "Allowed"
-                            } else {
-                                "Fallback Only"
-                            }
-                        )),
+                        .child(if vision_allowed { "Vision" } else { "Semantic" }),
                 );
 
-            card = card
-                .child(theme_row)
-                .child(controls_row)
-                .child(harness_row)
-                .child(toggles_row);
+            card = card.child(theme_row).child(harness_row).child(toggles_row);
         } else if panel == ActivePanel::OpenUi
             && let Some(node) = openui_card
         {
@@ -1263,7 +1095,7 @@ fn main() {
                 kind: WindowKind::PopUp,
                 is_resizable: false,
                 is_minimizable: false,
-                window_background: WindowBackgroundAppearance::Blurred,
+                window_background: WindowBackgroundAppearance::Transparent,
                 ..Default::default()
             },
             move |window, cx| {
