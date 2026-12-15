@@ -1,0 +1,21 @@
+[package]
+name = "aurelion-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+aurelion-core = { path = "../../crates/core" }
+aurelion-integrations = { path = "../../crates/integrations" }
+aurelion-memory = { path = "../../crates/memory" }
+aurelion-orchestration = { path = "../../crates/orchestration" }
+aurelion-semantic = { path = "../../crates/semantic" }
+aurelion-voice = { path = "../../crates/voice" }
+anyhow.workspace = true
+serde_json.workspace = true
+
+[[bin]]
+name = "aurelion"
+path = "src/main.rs"

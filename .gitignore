@@ -1,0 +1,4 @@
+/target
+/.aurelion
+*.log
+.DS_Store

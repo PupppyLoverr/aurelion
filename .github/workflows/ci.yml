@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.0
+          components: rustfmt, clippy
+      - name: Linux native dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libasound2-dev libx11-dev libxkbcommon-dev libxkbcommon-x11-dev libfontconfig1-dev libwayland-dev
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+      - name: Build release binaries
+        run: cargo build --release -p aurelion-desktop -p aurelion-cli -p aurelion-daemon
+      - name: Upload Windows binaries
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: aurelion-windows-x86_64
+          path: |
+            target/release/aurelion-desktop.exe
+            target/release/aurelion.exe
+            target/release/aurelion-daemon.exe
+      - name: Upload macOS binaries
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@v4
+        with:
+          name: aurelion-macos-arm64
+          path: |
+            target/release/aurelion-desktop
+            target/release/aurelion
+            target/release/aurelion-daemon
+      - name: Upload Linux binaries
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: aurelion-linux-x86_64
+          path: |
+            target/release/aurelion-desktop
+            target/release/aurelion
+            target/release/aurelion-daemon
