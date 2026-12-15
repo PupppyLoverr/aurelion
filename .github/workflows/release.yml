@@ -1,0 +1,27 @@
+name: Release Preview
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  windows-exe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build Windows release binaries
+        run: cargo build --release -p aurelion-desktop -p aurelion-cli -p aurelion-daemon
+      - name: Package Windows zip
+        shell: pwsh
+        run: |
+          Compress-Archive -Path target/release/aurelion-desktop.exe,target/release/aurelion.exe,target/release/aurelion-daemon.exe -DestinationPath aurelion-windows-x86_64.zip -Force
+      - name: Publish GitHub Release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${{ github.ref_name }}" --prerelease --title "Aurelion ${{ github.ref_name }}" --notes "Preview Windows release binaries built from commit ${{ github.sha }}." target/release/aurelion-desktop.exe target/release/aurelion.exe target/release/aurelion-daemon.exe aurelion-windows-x86_64.zip
