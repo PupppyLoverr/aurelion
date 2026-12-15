@@ -4,9 +4,10 @@ use std::process::Command as ProcessCommand;
 
 use anyhow::{Context, Result};
 use aurelion_core::{Command, DesktopPlan, ScreenBounds};
-use aurelion_integrations::OpenAiCompatibleConfig;
+use aurelion_integrations::{OpenAiCompatibleConfig, parse_openui_lang};
 use aurelion_memory::MemoryStore;
-use aurelion_semantic::{SemanticGraph, capture_frontmost, list_cdp_targets};
+use aurelion_orchestration::{GuestOs, VmManager};
+use aurelion_semantic::{SemanticGraph, capture_frontmost, list_cdp_targets, recognize_text_nodes};
 use aurelion_voice::{LocalSpeaker, LocalWhisper};
 use serde_json::{Value, json};
 
@@ -60,6 +61,17 @@ fn main() -> Result<()> {
             let text = args[1..].join(" ");
             LocalSpeaker::default().speak(&text)?;
         }
+        Some("ocr") => {
+            let image = args.get(1).context("missing image path")?;
+            let nodes = recognize_text_nodes(image, "ocr-root")?;
+            println!("{}", serde_json::to_string_pretty(&nodes)?);
+        }
+        Some("openui") => {
+            let source = args[1..].join(" ");
+            let node = parse_openui_lang(&source)?;
+            println!("{}", serde_json::to_string_pretty(&node)?);
+        }
+        Some("vm") => handle_vm_cli(&args[1..])?,
         Some("mcp") => run_mcp(io::stdin().lock(), io::stdout().lock())?,
         Some(other) => anyhow::bail!("unknown command: {other}"),
     }
@@ -68,8 +80,38 @@ fn main() -> Result<()> {
 
 fn print_help() {
     println!(
-        "Aurelion\n\nUsage:\n  aurelion desktop\n  aurelion parse '<command>'\n  aurelion observe [max_nodes]\n  aurelion tabs [cdp_endpoint]\n  aurelion transcribe <audio.wav> [model.bin]\n  aurelion speak <text>\n  aurelion memory add <kind> <text>\n  aurelion memory search <query>\n  aurelion ask <prompt>\n  aurelion mcp\n"
+        "Aurelion\n\nUsage:\n  aurelion desktop [--settings|--openui|--autocomplete]\n  aurelion parse '<command>'\n  aurelion observe [max_nodes]\n  aurelion ocr <image.png>\n  aurelion openui '<openui-lang-or-json>'\n  aurelion vm <list|preset <name> <omarchy|linux|windows|macos>>\n  aurelion tabs [cdp_endpoint]\n  aurelion transcribe <audio.wav> [model.bin]\n  aurelion speak <text>\n  aurelion memory add <kind> <text>\n  aurelion memory search <query>\n  aurelion ask <prompt>\n  aurelion mcp\n"
     );
+}
+
+fn handle_vm_cli(args: &[String]) -> Result<()> {
+    let dir = default_data_dir().join("vms");
+    let mut mgr = VmManager::open(dir.join("vms.json"))?;
+    match args.first().map(String::as_str) {
+        Some("list") | None => {
+            let items: Vec<Value> = mgr
+                .list()
+                .into_iter()
+                .map(|(cfg, status)| json!({ "config": cfg, "status": status }))
+                .collect();
+            println!("{}", serde_json::to_string_pretty(&items)?);
+        }
+        Some("preset") => {
+            let name = args.get(1).context("missing vm name")?;
+            let guest = match args.get(2).map(String::as_str).unwrap_or("omarchy") {
+                "omarchy" => GuestOs::Omarchy,
+                "linux" => GuestOs::Linux,
+                "windows" => GuestOs::Windows,
+                "macos" => GuestOs::MacOs,
+                other => anyhow::bail!("unknown guest os: {other}"),
+            };
+            let cfg = VmManager::preset(name, guest, &dir);
+            mgr.register(cfg.clone())?;
+            println!("{}", serde_json::to_string_pretty(&cfg)?);
+        }
+        _ => anyhow::bail!("usage: aurelion vm <list|preset <name> <omarchy|linux|windows|macos>>"),
+    }
+    Ok(())
 }
 
 fn handle_ask_cli(args: &[String]) -> Result<()> {

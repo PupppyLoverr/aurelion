@@ -1,6 +1,6 @@
 use std::process::Command;
 
-use aurelion_core::DesktopAction;
+use aurelion_core::{DesktopAction, DesktopPlan};
 use aurelion_semantic::{SemanticAction, SemanticGraph, SemanticNode};
 use thiserror::Error;
 
@@ -27,6 +27,17 @@ pub enum GhostError {
 pub struct GhostController;
 
 impl GhostController {
+    pub fn execute_plan(
+        &self,
+        plan: &DesktopPlan,
+        graph: &SemanticGraph,
+    ) -> Result<(), GhostError> {
+        for action in &plan.actions {
+            self.execute_action(action, graph)?;
+        }
+        Ok(())
+    }
+
     pub fn execute_action(
         &self,
         action: &DesktopAction,
@@ -41,15 +52,15 @@ impl GhostController {
                         action: "press",
                     });
                 }
-                ghost_press_macos(&node.name)
+                ghost_press(&node.name)
             }
             DesktopAction::SetValue { element_id, value } => {
                 let node = require_node(graph, element_id)?;
-                ghost_set_value_macos(&node.name, value)
+                ghost_set_value(&node.name, value)
             }
             DesktopAction::Focus { element_id } => {
                 let node = require_node(graph, element_id)?;
-                ghost_focus_macos(&node.name)
+                ghost_focus(&node.name)
             }
             DesktopAction::Click { .. }
             | DesktopAction::DoubleClick { .. }
@@ -58,9 +69,12 @@ impl GhostController {
             | DesktopAction::Key { .. } => Err(GhostError::RequiresLiveMode(
                 "coordinate or raw keyboard input",
             )),
-            DesktopAction::Open { .. }
-            | DesktopAction::Wait { .. }
-            | DesktopAction::Annotate { .. } => Ok(()),
+            DesktopAction::Open { target } => open_in_background(target),
+            DesktopAction::Wait { milliseconds } => {
+                std::thread::sleep(std::time::Duration::from_millis(u64::from(*milliseconds)));
+                Ok(())
+            }
+            DesktopAction::Annotate { .. } => Ok(()),
         }
     }
 }
@@ -72,6 +86,85 @@ fn require_node<'a>(
     graph
         .get(element_id)
         .ok_or_else(|| GhostError::MissingElement(element_id.into()))
+}
+
+fn open_in_background(target: &str) -> Result<(), GhostError> {
+    #[cfg(target_os = "macos")]
+    let status = Command::new("open").args(["-g", target]).status()?;
+    #[cfg(target_os = "windows")]
+    let status = Command::new("cmd")
+        .args(["/C", "start", "", "/B", target])
+        .status()?;
+    #[cfg(target_os = "linux")]
+    let status = Command::new("xdg-open").arg(target).status()?;
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+    return Err(GhostError::UnsupportedPlatform);
+
+    if status.success() {
+        Ok(())
+    } else {
+        Err(GhostError::Process(format!("failed to open {target}")))
+    }
+}
+
+fn ghost_press(element_name: &str) -> Result<(), GhostError> {
+    #[cfg(target_os = "macos")]
+    {
+        ghost_press_macos(element_name)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        ghost_press_windows(element_name)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        ghost_press_linux(element_name)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+    {
+        let _ = element_name;
+        Err(GhostError::UnsupportedPlatform)
+    }
+}
+
+fn ghost_set_value(element_name: &str, value: &str) -> Result<(), GhostError> {
+    #[cfg(target_os = "macos")]
+    {
+        ghost_set_value_macos(element_name, value)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        ghost_set_value_windows(element_name, value)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        ghost_set_value_linux(element_name, value)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+    {
+        let _ = (element_name, value);
+        Err(GhostError::UnsupportedPlatform)
+    }
+}
+
+fn ghost_focus(element_name: &str) -> Result<(), GhostError> {
+    #[cfg(target_os = "macos")]
+    {
+        ghost_focus_macos(element_name)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        ghost_focus_windows(element_name)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        ghost_focus_linux(element_name)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+    {
+        let _ = element_name;
+        Err(GhostError::UnsupportedPlatform)
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -148,25 +241,127 @@ for (let i = 0; i < items.length; i++) {{
     run_jxa(&script)
 }
 
-#[cfg(not(target_os = "macos"))]
-fn ghost_press_macos(_: &str) -> Result<(), GhostError> {
-    Err(GhostError::UnsupportedPlatform)
-}
-
-#[cfg(not(target_os = "macos"))]
-fn ghost_set_value_macos(_: &str, _: &str) -> Result<(), GhostError> {
-    Err(GhostError::UnsupportedPlatform)
-}
-
-#[cfg(not(target_os = "macos"))]
-fn ghost_focus_macos(_: &str) -> Result<(), GhostError> {
-    Err(GhostError::UnsupportedPlatform)
-}
-
 #[cfg(target_os = "macos")]
 fn run_jxa(script: &str) -> Result<(), GhostError> {
     let output = Command::new("osascript")
         .args(["-l", "JavaScript", "-e", script])
+        .output()?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(GhostError::Process(
+            String::from_utf8_lossy(&output.stderr).trim().to_string(),
+        ))
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn ghost_press_windows(element_name: &str) -> Result<(), GhostError> {
+    let escaped = element_name.replace('\'', "''");
+    let script = format!(
+        r#"
+Add-Type -AssemblyName UIAutomationClient
+$cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, '{escaped}')
+$el = [System.Windows.Automation.AutomationElement]::RootElement.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond)
+if ($el) {{
+  $pat = $el.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+  $pat.Invoke()
+}}
+"#
+    );
+    run_powershell(&script)
+}
+
+#[cfg(target_os = "windows")]
+fn ghost_set_value_windows(element_name: &str, value: &str) -> Result<(), GhostError> {
+    let escaped_name = element_name.replace('\'', "''");
+    let escaped_val = value.replace('\'', "''");
+    let script = format!(
+        r#"
+Add-Type -AssemblyName UIAutomationClient
+$cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, '{escaped_name}')
+$el = [System.Windows.Automation.AutomationElement]::RootElement.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond)
+if ($el) {{
+  $pat = $el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+  $pat.SetValue('{escaped_val}')
+}}
+"#
+    );
+    run_powershell(&script)
+}
+
+#[cfg(target_os = "windows")]
+fn ghost_focus_windows(element_name: &str) -> Result<(), GhostError> {
+    let escaped = element_name.replace('\'', "''");
+    let script = format!(
+        r#"
+Add-Type -AssemblyName UIAutomationClient
+$cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, '{escaped}')
+$el = [System.Windows.Automation.AutomationElement]::RootElement.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond)
+if ($el) {{ $el.SetFocus() }}
+"#
+    );
+    run_powershell(&script)
+}
+
+#[cfg(target_os = "windows")]
+fn run_powershell(script: &str) -> Result<(), GhostError> {
+    let output = Command::new("powershell")
+        .args(["-NoProfile", "-Command", script])
+        .output()?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(GhostError::Process(
+            String::from_utf8_lossy(&output.stderr).trim().to_string(),
+        ))
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn ghost_press_linux(element_name: &str) -> Result<(), GhostError> {
+    run_atspi(element_name, "press", "")
+}
+
+#[cfg(target_os = "linux")]
+fn ghost_set_value_linux(element_name: &str, value: &str) -> Result<(), GhostError> {
+    run_atspi(element_name, "set_value", value)
+}
+
+#[cfg(target_os = "linux")]
+fn ghost_focus_linux(element_name: &str) -> Result<(), GhostError> {
+    run_atspi(element_name, "focus", "")
+}
+
+#[cfg(target_os = "linux")]
+fn run_atspi(element_name: &str, op: &str, value: &str) -> Result<(), GhostError> {
+    let script = r#"
+import sys, pyatspi
+target, op, val = sys.argv[1], sys.argv[2], sys.argv[3]
+desktop = pyatspi.Registry.getDesktop(0)
+def find(node):
+    if node is None:
+        return None
+    if (node.name or "") == target:
+        return node
+    for i in range(node.childCount):
+        hit = find(node[i])
+        if hit is not None:
+            return hit
+    return None
+for app in desktop:
+    hit = find(app)
+    if hit is not None:
+        if op == "press":
+            hit.queryAction().doAction(0)
+        elif op == "set_value":
+            hit.queryEditableText().setTextContents(val)
+        elif op == "focus":
+            hit.queryComponent().grabFocus()
+        break
+"#;
+    let output = Command::new("python3")
+        .args(["-c", script, element_name, op, value])
         .output()?;
     if output.status.success() {
         Ok(())

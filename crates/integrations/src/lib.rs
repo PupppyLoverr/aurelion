@@ -1,9 +1,11 @@
+pub mod openui_lang;
 pub mod providers;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
+pub use openui_lang::{OpenUiParseError, parse_openui_lang};
 pub use providers::{ComposioConfig, InstaBoxClient, OpenAiCompatibleConfig, ProviderError};
 
 use serde::{Deserialize, Serialize};

@@ -1,10 +1,12 @@
 pub mod browser;
 pub mod capture;
+pub mod ocr;
 
 use std::collections::{BTreeMap, BTreeSet};
 
 pub use browser::{BrowserError, BrowserTarget, list_cdp_targets};
 pub use capture::{CaptureError, capture_frontmost};
+pub use ocr::{OcrError, recognize_text_nodes};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;

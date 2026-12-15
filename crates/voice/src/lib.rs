@@ -1,6 +1,9 @@
+pub mod capture;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+pub use capture::{CaptureAudioError, record_utterance, resample_to_16k_mono, write_pcm16_wav};
 use thiserror::Error;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -115,8 +118,44 @@ impl LocalWhisper {
                 String::from_utf8_lossy(&output.stderr).trim().to_string(),
             ));
         }
-        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+        Ok(clean_transcript(&String::from_utf8_lossy(&output.stdout)))
     }
+
+    /// Gates raw 16 kHz mono PCM samples through `EnergyVad` before invoking
+    /// `whisper-cli`, returning an empty string with zero Whisper work on silence.
+    pub fn transcribe_samples(
+        &self,
+        samples: &[f32],
+        sample_rate: u32,
+    ) -> Result<String, TranscriptionError> {
+        let mut vad = EnergyVad::default();
+        let has_speech = samples
+            .chunks((sample_rate as usize / 50).max(160))
+            .any(|frame| vad.process(frame).active);
+        if !has_speech {
+            return Ok(String::new());
+        }
+        let tmp = std::env::temp_dir().join(format!("aurelion_stt_{}.wav", std::process::id()));
+        write_pcm16_wav(&tmp, sample_rate, samples)?;
+        let result = self.transcribe(&tmp);
+        let _ = std::fs::remove_file(&tmp);
+        result
+    }
+}
+
+pub fn clean_transcript(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let lowered = trimmed.to_ascii_lowercase();
+    if lowered.is_empty()
+        || lowered == "[blank_audio]"
+        || lowered == "(silence)"
+        || lowered == "[silence]"
+        || lowered == "you"
+        || lowered == "you."
+    {
+        return String::new();
+    }
+    trimmed.to_string()
 }
 
 #[derive(Debug, Error)]
@@ -219,5 +258,20 @@ mod tests {
             LocalSpeaker::default().speak("  "),
             Err(SpeechError::EmptyText)
         ));
+    }
+
+    #[test]
+    fn suppresses_whisper_silence_hallucinations() {
+        assert_eq!(clean_transcript("  [BLANK_AUDIO] "), "");
+        assert_eq!(clean_transcript("you"), "");
+        assert_eq!(clean_transcript("Open Terminal"), "Open Terminal");
+        let whisper = LocalWhisper::new("whisper-cli", "nonexistent.bin");
+        // Silence is gated by VAD before touching Whisper or model file.
+        assert_eq!(
+            whisper
+                .transcribe_samples(&vec![0.0_f32; 1600], 16_000)
+                .unwrap(),
+            ""
+        );
     }
 }

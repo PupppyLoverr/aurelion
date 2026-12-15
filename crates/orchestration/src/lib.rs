@@ -1,5 +1,6 @@
 pub mod config;
 pub mod remote;
+pub mod vm_manager;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -8,6 +9,7 @@ use std::thread;
 
 pub use config::{AppConfig, DemoPayload, default_harnesses};
 pub use remote::{RemoteError, SshSpace};
+pub use vm_manager::{VmLifecycleError, VmManager, VmStatus};
 
 use aurelion_integrations::{HarnessError, HarnessProfile};
 use aurelion_ui_model::ExecutionSpace;

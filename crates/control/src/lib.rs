@@ -1,12 +1,14 @@
 pub mod ghost;
+pub mod undo;
 
 use std::process::Command;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub use ghost::{GhostController, GhostError};
+pub use undo::{ActionUndoLog, UndoEntry};
 
-use aurelion_core::{DesktopAction, DesktopPlan, ScreenBounds};
+use aurelion_core::{DesktopAction, DesktopPlan, ScreenBounds, TakeoverTracker};
 use aurelion_semantic::{Rect, SemanticGraph};
 use enigo::{Button, Coordinate, Direction, Enigo, Key, Keyboard, Mouse, Settings};
 use thiserror::Error;
@@ -25,6 +27,8 @@ pub enum ControlError {
     UnsupportedKey(String),
     #[error("failed to open target: {0}")]
     OpenFailed(String),
+    #[error("human took control of the cursor; suggest_ghost={suggest_ghost}")]
+    HumanTakeover { suggest_ghost: bool },
     #[error("action requires a higher-level adapter: {0}")]
     AdapterRequired(&'static str),
 }
@@ -32,13 +36,34 @@ pub enum ControlError {
 pub struct LiveController {
     input: Enigo,
     bounds: ScreenBounds,
+    expected_cursor: Option<(i32, i32)>,
+    takeover: TakeoverTracker,
+    undo: ActionUndoLog,
 }
 
 impl LiveController {
     pub fn new(bounds: ScreenBounds) -> Result<Self, ControlError> {
         let input = Enigo::new(&Settings::default())
             .map_err(|error| ControlError::Input(error.to_string()))?;
-        Ok(Self { input, bounds })
+        Ok(Self {
+            input,
+            bounds,
+            expected_cursor: None,
+            takeover: TakeoverTracker::default(),
+            undo: ActionUndoLog::default(),
+        })
+    }
+
+    pub fn undo_log(&self) -> &ActionUndoLog {
+        &self.undo
+    }
+
+    pub fn undo_last(&mut self, graph: &SemanticGraph) -> Result<Option<UndoEntry>, ControlError> {
+        let Some(entry) = self.undo.pop_undo() else {
+            return Ok(None);
+        };
+        self.execute_action(&entry.reverse_action, graph)?;
+        Ok(Some(entry))
     }
 
     pub fn execute(
@@ -48,7 +73,28 @@ impl LiveController {
     ) -> Result<(), ControlError> {
         plan.validate(self.bounds)?;
         for action in &plan.actions {
+            self.check_human_takeover()?;
+            self.undo.record(action, graph);
             self.execute_action(action, graph)?;
+        }
+        Ok(())
+    }
+
+    fn check_human_takeover(&mut self) -> Result<(), ControlError> {
+        if let Some((expected_x, expected_y)) = self.expected_cursor
+            && let Ok((actual_x, actual_y)) = self.input.location()
+        {
+            let dx = (actual_x - expected_x).abs();
+            let dy = (actual_y - expected_y).abs();
+            if dx > 24 || dy > 24 {
+                self.expected_cursor = None;
+                let now_ms = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+                    .unwrap_or_default();
+                let suggest_ghost = self.takeover.record(now_ms);
+                return Err(ControlError::HumanTakeover { suggest_ghost });
+            }
         }
         Ok(())
     }
@@ -123,6 +169,7 @@ impl LiveController {
         self.input
             .move_mouse(x as i32, y as i32, Coordinate::Abs)
             .map_err(|error| ControlError::Input(error.to_string()))?;
+        self.expected_cursor = Some((x as i32, y as i32));
         for _ in 0..count {
             self.input
                 .button(Button::Left, Direction::Click)
