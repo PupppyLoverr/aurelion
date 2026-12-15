@@ -98,15 +98,15 @@ impl DesktopPlan {
             match action {
                 DesktopAction::Click { x, y }
                 | DesktopAction::DoubleClick { x, y }
-                | DesktopAction::Scroll { x, y, .. } => {
-                    if *x >= bounds.width || *y >= bounds.height {
-                        return Err(PlanError::OutOfBounds {
-                            x: *x,
-                            y: *y,
-                            width: bounds.width,
-                            height: bounds.height,
-                        });
-                    }
+                | DesktopAction::Scroll { x, y, .. }
+                    if *x >= bounds.width || *y >= bounds.height =>
+                {
+                    return Err(PlanError::OutOfBounds {
+                        x: *x,
+                        y: *y,
+                        width: bounds.width,
+                        height: bounds.height,
+                    });
                 }
                 _ => {}
             }
