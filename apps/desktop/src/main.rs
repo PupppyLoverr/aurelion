@@ -24,8 +24,8 @@ use gpui_platform::application;
 
 use crate::openui_view::render_openui_node;
 
-const PILL_WIDTH: f32 = 520.0;
-const PILL_HEIGHT: f32 = 62.0;
+const PILL_WIDTH: f32 = 512.0;
+const PILL_HEIGHT: f32 = 58.0;
 const CARD_GAP: f32 = 10.0;
 const BOTTOM_MARGIN: f32 = 96.0;
 
@@ -113,9 +113,9 @@ impl AurelionModel {
         }
         match self.panel {
             ActivePanel::None => None,
-            ActivePanel::Response => Some(110.0),
-            ActivePanel::Settings => Some(172.0),
-            ActivePanel::OpenUi => Some(300.0),
+            ActivePanel::Response => Some(106.0),
+            ActivePanel::Settings => Some(244.0),
+            ActivePanel::OpenUi => Some(304.0),
         }
     }
 
@@ -160,23 +160,6 @@ impl AurelionModel {
             }
             (None, None) => {}
         }
-    }
-
-    fn cycle_space(&mut self) {
-        self.state.space = match self.state.space {
-            ExecutionSpace::Local => ExecutionSpace::LocalVm,
-            ExecutionSpace::LocalVm => ExecutionSpace::Cloud,
-            ExecutionSpace::Cloud => ExecutionSpace::Local,
-        };
-        self.save_config();
-    }
-
-    fn toggle_mode(&mut self) {
-        self.state.mode = match self.state.mode {
-            ControlMode::Live => ControlMode::Ghost,
-            ControlMode::Ghost => ControlMode::Live,
-        };
-        self.save_config();
     }
 
     fn set_theme(&mut self, theme: ThemeKind) {
@@ -460,11 +443,11 @@ impl Focusable for PillWindow {
 
 fn waveform_bars(listening: bool) -> impl IntoElement {
     let heights = if listening {
-        [10.0, 20.0, 14.0, 22.0, 10.0]
+        [9.0, 18.0, 13.0, 20.0, 9.0]
     } else {
-        [7.0, 14.0, 20.0, 14.0, 7.0]
+        [6.0, 12.0, 18.0, 12.0, 6.0]
     };
-    let mut row = div().flex().items_center().justify_center().gap(px(3.0));
+    let mut row = div().flex().items_center().justify_center().gap(px(2.5));
     for h in heights {
         row = row.child(
             div()
@@ -534,7 +517,7 @@ impl Render for PillWindow {
             .child(
                 div()
                     .flex_1()
-                    .text_size(px(17.0))
+                    .text_size(px(16.0))
                     .text_color(rgba(if draft.is_empty() {
                         palette.muted_text
                     } else {
@@ -550,7 +533,7 @@ impl Render for PillWindow {
                 div()
                     .id("voice-button")
                     .cursor_pointer()
-                    .size(px(44.0))
+                    .size(px(40.0))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -612,29 +595,24 @@ impl Render for CardWindow {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(8.0))
+                    .gap(px(9.0))
+                    .child(div().size(px(8.0)).rounded_full().bg(rgba(palette.accent)))
                     .child(
                         div()
-                            .text_size(px(14.0))
-                            .text_color(rgba(palette.accent))
-                            .child("➤"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(14.0))
+                            .text_size(px(13.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgba(palette.text))
-                            .child("aurelion"),
+                            .child("Aurelion"),
                     ),
             )
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(10.0))
+                    .gap(px(12.0))
                     .child(
                         div()
-                            .text_size(px(12.5))
+                            .text_size(px(12.0))
                             .text_color(rgba(palette.muted_text))
                             .child(elapsed_label),
                     )
@@ -642,7 +620,13 @@ impl Render for CardWindow {
                         div()
                             .id("close-card")
                             .cursor_pointer()
-                            .text_size(px(15.0))
+                            .size(px(22.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_full()
+                            .bg(rgba(palette.input))
+                            .text_size(px(13.0))
                             .text_color(rgba(palette.muted_text))
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -728,70 +712,148 @@ impl Render for CardWindow {
                     .child(text),
             );
         } else if panel == ActivePanel::Settings {
-            let mut theme_row = div().flex().items_center().gap(px(6.0));
-            for (idx, theme) in ThemeKind::ALL.into_iter().enumerate() {
-                let selected = active_theme == theme;
-                theme_row = theme_row.child(
+            let track_bg = 0x0d0e11ff;
+            let active_bg = 0x2a2d35ff;
+            let current_space = m.state.space;
+            let current_mode = m.state.mode;
+
+            let mut space_seg = div()
+                .flex()
+                .items_center()
+                .p(px(2.5))
+                .rounded(px(9.0))
+                .bg(rgba(track_bg))
+                .border_1()
+                .border_color(rgba(palette.border));
+            for (idx, (sp, label)) in [
+                (ExecutionSpace::Local, "Local"),
+                (ExecutionSpace::LocalVm, "VM"),
+                (ExecutionSpace::Cloud, "Cloud"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let selected = current_space == sp;
+                space_seg = space_seg.child(
                     div()
-                        .id(("theme-btn", idx))
+                        .id(("seg-space", idx))
                         .cursor_pointer()
                         .px(px(10.0))
-                        .py(px(5.0))
-                        .rounded_full()
-                        .bg(rgba(if selected {
-                            palette.accent
-                        } else {
-                            palette.input
-                        }))
+                        .py(px(4.0))
+                        .rounded(px(6.5))
+                        .bg(rgba(if selected { active_bg } else { 0x00000000 }))
                         .text_size(px(12.0))
                         .font_weight(if selected {
                             FontWeight::MEDIUM
                         } else {
                             FontWeight::NORMAL
                         })
-                        .text_color(rgba(if selected { 0xffffffff } else { palette.text }))
+                        .text_color(rgba(if selected {
+                            palette.text
+                        } else {
+                            palette.muted_text
+                        }))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, _, _, cx| {
                                 this.model.update(cx, |m, cx| {
-                                    m.set_theme(theme);
+                                    m.state.space = sp;
+                                    m.save_config();
                                     cx.notify();
                                 });
                                 cx.notify();
                             }),
                         )
-                        .child(theme.label()),
+                        .child(label),
                 );
             }
 
-            let mut harness_row = div().flex().items_center().gap(px(6.0));
-            for (idx, name) in [
-                "local-llama",
-                "codex",
-                "claude",
-                "antigravity",
-                "opencode",
-                "pi",
+            let mut mode_seg = div()
+                .flex()
+                .items_center()
+                .p(px(2.5))
+                .rounded(px(9.0))
+                .bg(rgba(track_bg))
+                .border_1()
+                .border_color(rgba(palette.border));
+            for (idx, (md, label)) in [(ControlMode::Live, "Live"), (ControlMode::Ghost, "Ghost")]
+                .into_iter()
+                .enumerate()
+            {
+                let selected = current_mode == md;
+                mode_seg = mode_seg.child(
+                    div()
+                        .id(("seg-mode", idx))
+                        .cursor_pointer()
+                        .px(px(10.0))
+                        .py(px(4.0))
+                        .rounded(px(6.5))
+                        .bg(rgba(if selected { active_bg } else { 0x00000000 }))
+                        .text_size(px(12.0))
+                        .font_weight(if selected {
+                            FontWeight::MEDIUM
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .text_color(rgba(if selected {
+                            palette.text
+                        } else {
+                            palette.muted_text
+                        }))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                this.model.update(cx, |m, cx| {
+                                    m.state.mode = md;
+                                    m.save_config();
+                                    cx.notify();
+                                });
+                                cx.notify();
+                            }),
+                        )
+                        .child(label),
+                );
+            }
+
+            let mut harness_seg = div()
+                .flex()
+                .items_center()
+                .p(px(2.5))
+                .rounded(px(9.0))
+                .bg(rgba(track_bg))
+                .border_1()
+                .border_color(rgba(palette.border));
+            for (idx, (id_name, short)) in [
+                ("local-llama", "Local"),
+                ("codex", "Codex"),
+                ("claude", "Claude"),
+                ("opencode", "OpenCode"),
+                ("pi", "Pi"),
             ]
             .into_iter()
             .enumerate()
             {
-                let selected = active_harness == name;
-                let chosen = name.to_string();
-                harness_row = harness_row.child(
+                let selected = active_harness == id_name;
+                let chosen = id_name.to_string();
+                harness_seg = harness_seg.child(
                     div()
-                        .id(("harness-btn", idx))
+                        .id(("seg-harness", idx))
                         .cursor_pointer()
                         .px(px(9.0))
-                        .py(px(5.0))
-                        .rounded(px(8.0))
-                        .bg(rgba(if selected {
-                            palette.accent
-                        } else {
-                            palette.input
-                        }))
+                        .py(px(4.0))
+                        .rounded(px(6.5))
+                        .bg(rgba(if selected { active_bg } else { 0x00000000 }))
                         .text_size(px(12.0))
-                        .text_color(rgba(if selected { 0xffffffff } else { palette.text }))
+                        .font_weight(if selected {
+                            FontWeight::MEDIUM
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .text_color(rgba(if selected {
+                            palette.text
+                        } else {
+                            palette.muted_text
+                        }))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, _, _, cx| {
@@ -803,102 +865,92 @@ impl Render for CardWindow {
                                 cx.notify();
                             }),
                         )
-                        .child(name),
+                        .child(short),
                 );
             }
 
-            let toggles_row = div()
+            let mut theme_seg = div()
                 .flex()
                 .items_center()
-                .gap(px(8.0))
-                .child(
+                .p(px(2.5))
+                .rounded(px(9.0))
+                .bg(rgba(track_bg))
+                .border_1()
+                .border_color(rgba(palette.border));
+            for (idx, (theme, short)) in [
+                (ThemeKind::Black, "Dark"),
+                (ThemeKind::Normal, "Light"),
+                (ThemeKind::LiquidGlass, "Glass"),
+                (ThemeKind::FrostedGlass, "Frost"),
+                (ThemeKind::Acrylic, "Acrylic"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let selected = active_theme == theme;
+                theme_seg = theme_seg.child(
                     div()
-                        .id("toggle-space")
+                        .id(("seg-theme", idx))
                         .cursor_pointer()
-                        .px(px(10.0))
-                        .py(px(5.0))
-                        .rounded(px(8.0))
-                        .bg(rgba(palette.input))
+                        .px(px(9.0))
+                        .py(px(4.0))
+                        .rounded(px(6.5))
+                        .bg(rgba(if selected { active_bg } else { 0x00000000 }))
                         .text_size(px(12.0))
+                        .font_weight(if selected {
+                            FontWeight::MEDIUM
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .text_color(rgba(if selected {
+                            palette.text
+                        } else {
+                            palette.muted_text
+                        }))
                         .on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
+                            cx.listener(move |this, _, _, cx| {
                                 this.model.update(cx, |m, cx| {
-                                    m.cycle_space();
+                                    m.set_theme(theme);
                                     cx.notify();
                                 });
                                 cx.notify();
                             }),
                         )
-                        .child(space),
-                )
-                .child(
-                    div()
-                        .id("toggle-mode")
-                        .cursor_pointer()
-                        .px(px(10.0))
-                        .py(px(5.0))
-                        .rounded(px(8.0))
-                        .bg(rgba(palette.input))
-                        .text_size(px(12.0))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
-                                this.model.update(cx, |m, cx| {
-                                    m.toggle_mode();
-                                    cx.notify();
-                                });
-                                cx.notify();
-                            }),
-                        )
-                        .child(mode),
-                )
-                .child(
-                    div()
-                        .id("toggle-openui")
-                        .cursor_pointer()
-                        .px(px(10.0))
-                        .py(px(5.0))
-                        .rounded(px(8.0))
-                        .bg(rgba(palette.input))
-                        .text_size(px(12.0))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
-                                this.model.update(cx, |m, cx| {
-                                    m.config.openui_enabled = !m.config.openui_enabled;
-                                    m.save_config();
-                                    cx.notify();
-                                });
-                                cx.notify();
-                            }),
-                        )
-                        .child(if openui_enabled { "OpenUI" } else { "Plain" }),
-                )
-                .child(
-                    div()
-                        .id("toggle-vision")
-                        .cursor_pointer()
-                        .px(px(10.0))
-                        .py(px(5.0))
-                        .rounded(px(8.0))
-                        .bg(rgba(palette.input))
-                        .text_size(px(12.0))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
-                                this.model.update(cx, |m, cx| {
-                                    m.config.vision_allowed = !m.config.vision_allowed;
-                                    m.save_config();
-                                    cx.notify();
-                                });
-                                cx.notify();
-                            }),
-                        )
-                        .child(if vision_allowed { "Vision" } else { "Semantic" }),
+                        .child(short),
                 );
+            }
 
-            card = card.child(theme_row).child(harness_row).child(toggles_row);
+            let row = |label: &'static str, control: gpui::Div, divider: bool| {
+                let mut r = div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .py(px(7.0))
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgba(palette.muted_text))
+                            .child(label),
+                    )
+                    .child(control);
+                if divider {
+                    r = r.border_b_1().border_color(rgba(palette.border));
+                }
+                r
+            };
+
+            let _ = (space, mode, openui_enabled, vision_allowed);
+            card = card.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(row("Space", space_seg, true))
+                    .child(row("Control", mode_seg, true))
+                    .child(row("Harness", harness_seg, true))
+                    .child(row("Theme", theme_seg, false)),
+            );
         } else if panel == ActivePanel::OpenUi
             && let Some(node) = openui_card
         {

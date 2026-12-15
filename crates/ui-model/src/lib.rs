@@ -71,11 +71,11 @@ impl ThemeKind {
                 accent: 0x66aefcff,
             },
             Self::Black => ThemePalette {
-                surface: 0x1c1d20ff,
-                input: 0x2a2c31ff,
-                border: 0x353840ff,
-                text: 0xf5f6f8ff,
-                muted_text: 0x9aa0acff,
+                surface: 0x151619ff,
+                input: 0x202227ff,
+                border: 0x2b2e35ff,
+                text: 0xf4f5f7ff,
+                muted_text: 0x868c98ff,
                 accent: 0x1ea3ecff,
             },
             Self::Normal => ThemePalette {
