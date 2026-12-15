@@ -1,0 +1,12 @@
+[package]
+name = "aurelion-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+aurelion-ui-model = { path = "../../crates/ui-model" }
+gpui.workspace = true
+gpui_platform.workspace = true
