@@ -54,7 +54,9 @@ struct AurelionModel {
     openui_card: Option<OpenUiNode>,
     pending_result: PendingResult,
     voice_stop: Arc<AtomicBool>,
-    card_window: Option<WindowHandle<CardWindow>>,
+    card_window: Option<(WindowHandle<CardWindow>, f32)>,
+    card_opening: bool,
+    pill_window: Option<WindowHandle<PillWindow>>,
 }
 
 impl AurelionModel {
@@ -96,6 +98,8 @@ impl AurelionModel {
             pending_result: Arc::new(Mutex::new(None)),
             voice_stop: Arc::new(AtomicBool::new(false)),
             card_window: None,
+            card_opening: false,
+            pill_window: None,
         }
     }
 
@@ -119,47 +123,88 @@ impl AurelionModel {
         }
     }
 
+    fn focus_pill(entity: &Entity<Self>, cx: &mut App) {
+        if let Some(pill) = entity.read(cx).pill_window {
+            let _ = pill.update(cx, |view, window, cx| {
+                let focus = view.focus_handle(cx);
+                window.activate_window();
+                window.focus(&focus, cx);
+                cx.notify();
+            });
+        }
+    }
+
     fn sync_card_window(entity: &Entity<Self>, cx: &mut App) {
         let desired_height = entity.read(cx).card_height();
         let existing = entity.read(cx).card_window;
+        let opening = entity.read(cx).card_opening;
 
         match (desired_height, existing) {
-            (None, Some(handle)) => {
-                let _ = handle.update(cx, |_, window, _| window.remove_window());
+            (None, Some((handle, _))) => {
                 entity.update(cx, |m, _| m.card_window = None);
+                let _ = handle.update(cx, |_, window, _| window.remove_window());
             }
-            (Some(height), Some(handle)) => {
-                let _ = handle.update(cx, |_, window, cx| {
-                    window.resize(size(px(PILL_WIDTH), px(height)));
+            (Some(height), Some((handle, prev_height))) if (height - prev_height).abs() <= 0.5 => {
+                let _ = handle.update(cx, |_, _, cx| {
                     cx.notify();
                 });
             }
+            (Some(height), Some((handle, _))) => {
+                entity.update(cx, |m, _| m.card_window = None);
+                let _ = handle.update(cx, |_, window, _| window.remove_window());
+                Self::open_card_window(entity, height, cx);
+            }
             (Some(height), None) => {
-                let bounds = card_window_bounds(PILL_WIDTH, height, cx);
-                let model = entity.clone();
-                let store_entity = entity.clone();
-                let open_task = cx.open_window(
-                    WindowOptions {
-                        window_bounds: Some(WindowBounds::Windowed(bounds)),
-                        titlebar: None,
-                        kind: WindowKind::PopUp,
-                        is_resizable: false,
-                        is_minimizable: false,
-                        focus: false,
-                        window_background: WindowBackgroundAppearance::Transparent,
-                        ..Default::default()
-                    },
-                    move |_, cx| cx.new(|_| CardWindow { model }),
-                );
-                cx.spawn(async move |cx| {
-                    if let Ok(handle) = open_task.await {
-                        store_entity.update(cx, |m, _| m.card_window = Some(handle));
-                    }
-                })
-                .detach();
+                if !opening {
+                    Self::open_card_window(entity, height, cx);
+                }
             }
             (None, None) => {}
         }
+    }
+
+    fn open_card_window(entity: &Entity<Self>, height: f32, cx: &mut App) {
+        entity.update(cx, |m, _| m.card_opening = true);
+        let bounds = card_window_bounds(PILL_WIDTH, height, cx);
+        let model = entity.clone();
+        let store_entity = entity.clone();
+        let open_task = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: None,
+                kind: WindowKind::PopUp,
+                is_resizable: false,
+                is_minimizable: false,
+                focus: false,
+                window_background: WindowBackgroundAppearance::Transparent,
+                ..Default::default()
+            },
+            move |_, cx| {
+                cx.new(|cx| CardWindow {
+                    model,
+                    focus: cx.focus_handle(),
+                })
+            },
+        );
+        cx.spawn(async move |cx| {
+            if let Ok(handle) = open_task.await {
+                let mut should_remove = false;
+                store_entity.update(cx, |m, _| {
+                    m.card_opening = false;
+                    if m.card_height().is_some() {
+                        m.card_window = Some((handle, height));
+                    } else {
+                        should_remove = true;
+                    }
+                });
+                if should_remove {
+                    let _ = handle.update(cx, |_, window, _| window.remove_window());
+                }
+            } else {
+                store_entity.update(cx, |m, _| m.card_opening = false);
+            }
+        })
+        .detach();
     }
 
     fn set_theme(&mut self, theme: ThemeKind) {
@@ -576,6 +621,13 @@ impl Render for PillWindow {
 
 struct CardWindow {
     model: Entity<AurelionModel>,
+    focus: FocusHandle,
+}
+
+impl Focusable for CardWindow {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus.clone()
+    }
 }
 
 impl Render for CardWindow {
@@ -648,13 +700,15 @@ impl Render for CardWindow {
                             .text_color(rgba(palette.muted_text))
                             .on_mouse_down(
                                 MouseButton::Left,
-                                cx.listener(|this, _, _, cx| {
+                                cx.listener(|this, _, window, cx| {
                                     let model = this.model.clone();
                                     model.update(cx, |m, cx| {
                                         m.dismiss();
+                                        m.card_window = None;
                                         cx.notify();
                                     });
-                                    AurelionModel::sync_card_window(&model, cx);
+                                    window.remove_window();
+                                    AurelionModel::focus_pill(&model, cx);
                                 }),
                             )
                             .child("×"),
@@ -662,6 +716,20 @@ impl Render for CardWindow {
             );
 
         let mut card = div()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" {
+                    let model = this.model.clone();
+                    model.update(cx, |m, cx| {
+                        m.dismiss();
+                        m.state.draft.clear();
+                        m.card_window = None;
+                        cx.notify();
+                    });
+                    window.remove_window();
+                    AurelionModel::focus_pill(&model, cx);
+                }
+            }))
             .flex()
             .flex_col()
             .gap(px(10.0))
@@ -694,13 +762,24 @@ impl Render for CardWindow {
                         .bg(rgba(if idx == 0 { palette.input } else { 0x00000000 }))
                         .on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(move |this, _, _, cx| {
+                            cx.listener(move |this, _, window, cx| {
                                 let model = this.model.clone();
+                                let prev_height = model.read(cx).card_window.map(|(_, h)| h);
                                 model.update(cx, |m, cx| {
                                     m.apply_suggestion(&insert_value);
                                     cx.notify();
                                 });
-                                AurelionModel::sync_card_window(&model, cx);
+                                let next_height = model.read(cx).card_height();
+                                if next_height.is_none()
+                                    || prev_height
+                                        .zip(next_height)
+                                        .is_some_and(|(a, b)| (a - b).abs() > 0.5)
+                                {
+                                    model.update(cx, |m, _| m.card_window = None);
+                                    window.remove_window();
+                                    AurelionModel::sync_card_window(&model, cx);
+                                }
+                                AurelionModel::focus_pill(&model, cx);
                             }),
                         )
                         .child(
@@ -730,8 +809,17 @@ impl Render for CardWindow {
                     .child(text),
             );
         } else if panel == ActivePanel::Settings {
-            let track_bg = 0x08090cff;
-            let active_bg = 0x242834ff;
+            let light_surface = contrast_on(palette.surface) == 0x0e1014ff;
+            let track_bg = if light_surface {
+                0x00000014
+            } else {
+                0x08090cff
+            };
+            let active_bg = if light_surface {
+                0xffffffff
+            } else {
+                0x242834ff
+            };
             let current_space = m.state.space;
             let current_mode = m.state.mode;
 
@@ -1157,8 +1245,8 @@ fn main() {
         let model = cx.new(|_| AurelionModel::new(initial_panel, initial_draft.clone()));
         let pill_bounds = pill_window_bounds(PILL_WIDTH, PILL_HEIGHT, cx);
         let pill_model = model.clone();
-
-        cx.open_window(
+        let store_pill_model = model.clone();
+        let open_pill = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(pill_bounds)),
                 titlebar: None,
@@ -1177,8 +1265,35 @@ fn main() {
                 window.focus(&focus, cx);
                 view
             },
-        )
-        .detach_and_log_err(cx);
+        );
+        cx.spawn(async move |cx| {
+            if let Ok(handle) = open_pill.await {
+                store_pill_model.update(cx, |m, _| m.pill_window = Some(handle));
+            }
+        })
+        .detach();
+
+        let poll_model = model.clone();
+        cx.spawn(async move |cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(80))
+                    .await;
+                let updated = poll_model.update(cx, |m, cx| {
+                    let changed = m.poll_background();
+                    if changed {
+                        cx.notify();
+                    }
+                    changed
+                });
+                if updated {
+                    cx.update(|cx| {
+                        AurelionModel::sync_card_window(&poll_model, cx);
+                    });
+                }
+            }
+        })
+        .detach();
 
         AurelionModel::sync_card_window(&model, cx);
         cx.activate(true);
