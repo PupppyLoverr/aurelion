@@ -1,7 +1,9 @@
+pub mod browser;
 pub mod capture;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+pub use browser::{BrowserError, BrowserTarget, list_cdp_targets};
 pub use capture::{CaptureError, capture_frontmost};
 
 use serde::{Deserialize, Serialize};

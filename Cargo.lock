@@ -307,6 +307,7 @@ dependencies = [
  "aurelion-core",
  "aurelion-semantic",
  "enigo",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 
@@ -363,6 +364,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "ureq",
 ]
 
 [[package]]

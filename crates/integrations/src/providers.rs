@@ -139,13 +139,79 @@ impl InstaBoxClient {
     }
 
     pub fn list_machines(&self) -> Result<Value, ProviderError> {
+        self.get_json("/machines")
+    }
+
+    pub fn create_machine(
+        &self,
+        name: &str,
+        vcpus: u8,
+        memory_mib: u32,
+    ) -> Result<Value, ProviderError> {
+        if name.trim().is_empty() || vcpus == 0 || memory_mib < 512 {
+            return Err(ProviderError::InvalidConfig);
+        }
+        self.post_json(
+            "/machines",
+            json!({
+                "name": name,
+                "vcpus": vcpus,
+                "memory_mb": memory_mib,
+            }),
+        )
+    }
+
+    pub fn resume_machine(&self, machine_id: &str) -> Result<Value, ProviderError> {
+        if machine_id.trim().is_empty() {
+            return Err(ProviderError::InvalidConfig);
+        }
+        self.post_json(&format!("/machines/{machine_id}/resume"), json!({}))
+    }
+
+    pub fn create_ssh_connection(&self, machine_id: &str) -> Result<Value, ProviderError> {
+        if machine_id.trim().is_empty() {
+            return Err(ProviderError::InvalidConfig);
+        }
+        self.post_json(&format!("/machines/{machine_id}/connections"), json!({}))
+    }
+
+    pub fn snapshot_machine(&self, machine_id: &str, label: &str) -> Result<Value, ProviderError> {
+        if machine_id.trim().is_empty() || label.trim().is_empty() {
+            return Err(ProviderError::InvalidConfig);
+        }
+        self.post_json(
+            &format!("/machines/{machine_id}/snapshots"),
+            json!({ "name": label }),
+        )
+    }
+
+    fn get_json(&self, path: &str) -> Result<Value, ProviderError> {
         if self.api_key.trim().is_empty() {
             return Err(ProviderError::InvalidConfig);
         }
-        let url = format!("{}/machines", self.base_url.trim_end_matches('/'));
+        let url = format!("{}{}", self.base_url.trim_end_matches('/'), path);
         let text = ureq::get(&url)
             .header("Authorization", &format!("Bearer {}", self.api_key))
             .call()
+            .map_err(|error| ProviderError::Http(error.to_string()))?
+            .body_mut()
+            .read_to_string()
+            .map_err(|error| ProviderError::Http(error.to_string()))?;
+        serde_json::from_str(&text).map_err(|error| ProviderError::Decode(error.to_string()))
+    }
+
+    fn post_json(&self, path: &str, payload: Value) -> Result<Value, ProviderError> {
+        if self.api_key.trim().is_empty() {
+            return Err(ProviderError::InvalidConfig);
+        }
+        let url = format!("{}{}", self.base_url.trim_end_matches('/'), path);
+        let text = ureq::post(&url)
+            .header("Authorization", &format!("Bearer {}", self.api_key))
+            .header("Content-Type", "application/json")
+            .send(
+                &serde_json::to_string(&payload)
+                    .map_err(|error| ProviderError::Decode(error.to_string()))?,
+            )
             .map_err(|error| ProviderError::Http(error.to_string()))?
             .body_mut()
             .read_to_string()

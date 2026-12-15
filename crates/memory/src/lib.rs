@@ -74,6 +74,12 @@ impl MemoryStore {
                 occurrences INTEGER NOT NULL DEFAULT 1,
                 last_seen_at INTEGER NOT NULL DEFAULT (unixepoch())
             );
+            CREATE TABLE IF NOT EXISTS compiled_macros (
+                name TEXT PRIMARY KEY,
+                fingerprint TEXT NOT NULL UNIQUE,
+                plan_json TEXT NOT NULL,
+                created_at INTEGER NOT NULL DEFAULT (unixepoch())
+            );
             ",
         )?;
         Ok(Self { connection })
@@ -141,6 +147,39 @@ impl MemoryStore {
             .optional()?
             .ok_or(MemoryError::EmptyContent)
     }
+
+    pub fn save_macro(
+        &self,
+        name: &str,
+        fingerprint: &str,
+        plan_json: &str,
+    ) -> Result<(), MemoryError> {
+        if name.trim().is_empty() || fingerprint.trim().is_empty() || plan_json.trim().is_empty() {
+            return Err(MemoryError::EmptyContent);
+        }
+        self.connection.execute(
+            "
+            INSERT INTO compiled_macros(name, fingerprint, plan_json)
+            VALUES (?1, ?2, ?3)
+            ON CONFLICT(name) DO UPDATE SET
+                fingerprint = excluded.fingerprint,
+                plan_json = excluded.plan_json
+            ",
+            params![name.trim(), fingerprint.trim(), plan_json.trim()],
+        )?;
+        Ok(())
+    }
+
+    pub fn load_macro(&self, name: &str) -> Result<Option<String>, MemoryError> {
+        self.connection
+            .query_row(
+                "SELECT plan_json FROM compiled_macros WHERE name = ?1",
+                [name.trim()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(Into::into)
+    }
 }
 
 #[cfg(test)]
@@ -171,5 +210,14 @@ mod tests {
         assert_eq!(store.record_workflow("open-mail-and-triage").unwrap(), 1);
         assert_eq!(store.record_workflow("open-mail-and-triage").unwrap(), 2);
         assert_eq!(store.record_workflow("open-mail-and-triage").unwrap(), 3);
+        store
+            .save_macro(
+                "triage-mail",
+                "open-mail-and-triage",
+                r#"{"actions":[{"kind":"open","target":"Mail"}]}"#,
+            )
+            .unwrap();
+        let loaded = store.load_macro("triage-mail").unwrap().unwrap();
+        assert!(loaded.contains("Mail"));
     }
 }

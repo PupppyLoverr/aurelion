@@ -46,11 +46,167 @@ pub fn capture_frontmost(
     {
         capture_macos(revision, max_nodes)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        capture_windows(revision, max_nodes)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        capture_linux(revision, max_nodes)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         let _ = (revision, max_nodes);
         Err(CaptureError::UnsupportedPlatform)
     }
+}
+
+#[cfg(target_os = "windows")]
+fn capture_windows(revision: u64, max_nodes: usize) -> Result<SemanticSnapshot, CaptureError> {
+    let limit = max_nodes.clamp(1, 500);
+    let script = format!(
+        r#"
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+$root = [System.Windows.Automation.AutomationElement]::FocusedElement
+if (-not $root) {{ $root = [System.Windows.Automation.AutomationElement]::RootElement }}
+$walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+$win = $root
+while ($win -and $win.Current.ControlType -ne [System.Windows.Automation.ControlType]::Window) {{
+  $parent = $walker.GetParent($win)
+  if (-not $parent -or $parent -eq [System.Windows.Automation.AutomationElement]::RootElement) {{ break }}
+  $win = $parent
+}}
+$all = $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+$elements = @()
+for ($i = 0; $i -lt $all.Count -and $elements.Count -lt {limit}; $i++) {{
+  $el = $all.Item($i)
+  $cur = $el.Current
+  $rect = $cur.BoundingRectangle
+  $bounds = $null
+  if (-not $rect.IsEmpty) {{
+    $bounds = @([int]$rect.X, [int]$rect.Y, [int]$rect.Width, [int]$rect.Height)
+  }}
+  $elements += [ordered]@{{
+    role = $cur.ControlType.ProgrammaticName
+    name = $cur.Name
+    title = $null
+    value = $null
+    enabled = $cur.IsEnabled
+    focused = $cur.HasKeyboardFocus
+    selected = $false
+    bounds = $bounds
+    actions = @("AXPress")
+  }}
+}}
+[ordered]@{{
+  app = [string]$win.Current.ProcessId
+  window = [string]$win.Current.Name
+  elements = $elements
+}} | ConvertTo-Json -Depth 5 -Compress
+"#
+    );
+
+    let output = Command::new("powershell")
+        .args(["-NoProfile", "-Command", &script])
+        .output()?;
+    if !output.status.success() {
+        return Err(CaptureError::Probe(
+            String::from_utf8_lossy(&output.stderr).trim().to_string(),
+        ));
+    }
+    let raw: RawSnapshot = serde_json::from_slice(&output.stdout)?;
+    Ok(convert_raw(revision, raw))
+}
+
+#[cfg(target_os = "linux")]
+fn capture_linux(revision: u64, max_nodes: usize) -> Result<SemanticSnapshot, CaptureError> {
+    let limit = max_nodes.clamp(1, 500);
+    let script = format!(
+        r#"
+import json, sys
+try:
+    import pyatspi
+except Exception as exc:
+    sys.stderr.write(str(exc))
+    sys.exit(2)
+
+desktop = pyatspi.Registry.getDesktop(0)
+target_app = ""
+target_win = None
+for app in desktop:
+    if app is None:
+        continue
+    for win in app:
+        if win is None:
+            continue
+        state = win.getState()
+        if state.contains(pyatspi.STATE_ACTIVE):
+            target_app = app.name or ""
+            target_win = win
+            break
+    if target_win is not None:
+        break
+
+elements = []
+def walk(node):
+    if node is None or len(elements) >= {limit}:
+        return
+    try:
+        role = node.getRoleName()
+        name = node.name or ""
+        state = node.getState()
+        bounds = None
+        try:
+            comp = node.queryComponent()
+            ext = comp.getExtents(pyatspi.DESKTOP_COORDS)
+            bounds = [int(ext.x), int(ext.y), int(ext.width), int(ext.height)]
+        except Exception:
+            pass
+        actions = []
+        try:
+            act = node.queryAction()
+            for idx in range(act.nActions):
+                actions.append(act.getName(idx))
+        except Exception:
+            pass
+        elements.append({{
+            "role": role,
+            "name": name,
+            "title": None,
+            "value": None,
+            "enabled": state.contains(pyatspi.STATE_ENABLED),
+            "focused": state.contains(pyatspi.STATE_FOCUSED),
+            "selected": state.contains(pyatspi.STATE_SELECTED),
+            "bounds": bounds,
+            "actions": actions,
+        }})
+    except Exception:
+        pass
+    for i in range(node.childCount):
+        if len(elements) >= {limit}:
+            break
+        walk(node[i])
+
+if target_win is not None:
+    walk(target_win)
+
+print(json.dumps({{
+    "app": target_app,
+    "window": target_win.name if target_win is not None else "",
+    "elements": elements,
+}}))
+"#
+    );
+
+    let output = Command::new("python3").args(["-c", &script]).output()?;
+    if !output.status.success() {
+        return Err(CaptureError::Probe(
+            String::from_utf8_lossy(&output.stderr).trim().to_string(),
+        ));
+    }
+    let raw: RawSnapshot = serde_json::from_slice(&output.stdout)?;
+    Ok(convert_raw(revision, raw))
 }
 
 #[cfg(target_os = "macos")]

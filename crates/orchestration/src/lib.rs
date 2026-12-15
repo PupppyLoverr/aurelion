@@ -1,7 +1,11 @@
+pub mod remote;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::process::Command;
 use std::thread;
+
+pub use remote::{RemoteError, SshSpace};
 
 use aurelion_integrations::{HarnessError, HarnessProfile};
 use aurelion_ui_model::ExecutionSpace;
