@@ -6,8 +6,8 @@ use anyhow::{Context, Result};
 use aurelion_core::{Command, DesktopPlan, ScreenBounds};
 use aurelion_integrations::OpenAiCompatibleConfig;
 use aurelion_memory::MemoryStore;
-use aurelion_semantic::{SemanticGraph, capture_frontmost};
-use aurelion_voice::LocalWhisper;
+use aurelion_semantic::{SemanticGraph, capture_frontmost, list_cdp_targets};
+use aurelion_voice::{LocalSpeaker, LocalWhisper};
 use serde_json::{Value, json};
 
 fn main() -> Result<()> {
@@ -48,6 +48,18 @@ fn main() -> Result<()> {
         }
         Some("memory") => handle_memory_cli(&args[1..])?,
         Some("ask") => handle_ask_cli(&args[1..])?,
+        Some("tabs") => {
+            let endpoint = args
+                .get(1)
+                .map(String::as_str)
+                .unwrap_or("http://127.0.0.1:29229");
+            let targets = list_cdp_targets(endpoint)?;
+            println!("{}", serde_json::to_string_pretty(&targets)?);
+        }
+        Some("speak") => {
+            let text = args[1..].join(" ");
+            LocalSpeaker::default().speak(&text)?;
+        }
         Some("mcp") => run_mcp(io::stdin().lock(), io::stdout().lock())?,
         Some(other) => anyhow::bail!("unknown command: {other}"),
     }
@@ -56,7 +68,7 @@ fn main() -> Result<()> {
 
 fn print_help() {
     println!(
-        "Aurelion\n\nUsage:\n  aurelion desktop\n  aurelion parse '<command>'\n  aurelion observe [max_nodes]\n  aurelion transcribe <audio.wav> [model.bin]\n  aurelion memory add <kind> <text>\n  aurelion memory search <query>\n  aurelion ask <prompt>\n  aurelion mcp\n"
+        "Aurelion\n\nUsage:\n  aurelion desktop\n  aurelion parse '<command>'\n  aurelion observe [max_nodes]\n  aurelion tabs [cdp_endpoint]\n  aurelion transcribe <audio.wav> [model.bin]\n  aurelion speak <text>\n  aurelion memory add <kind> <text>\n  aurelion memory search <query>\n  aurelion ask <prompt>\n  aurelion mcp\n"
     );
 }
 
