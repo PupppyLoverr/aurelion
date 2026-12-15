@@ -1,9 +1,10 @@
+use std::process::Command;
 use std::thread;
 use std::time::Duration;
 
 use aurelion_core::{DesktopAction, DesktopPlan, ScreenBounds};
 use aurelion_semantic::{Rect, SemanticGraph};
-use enigo::{Button, Coordinate, Direction, Enigo, Keyboard, Mouse, Settings};
+use enigo::{Button, Coordinate, Direction, Enigo, Key, Keyboard, Mouse, Settings};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -16,6 +17,10 @@ pub enum ControlError {
     MissingBounds(String),
     #[error("input backend failed: {0}")]
     Input(String),
+    #[error("unsupported key: {0}")]
+    UnsupportedKey(String),
+    #[error("failed to open target: {0}")]
+    OpenFailed(String),
     #[error("action requires a higher-level adapter: {0}")]
     AdapterRequired(&'static str),
 }
@@ -76,12 +81,14 @@ impl LiveController {
                 .input
                 .text(text)
                 .map_err(|error| ControlError::Input(error.to_string())),
+            DesktopAction::Key { key, modifiers } => {
+                send_key_chord(&mut self.input, key, modifiers)
+            }
+            DesktopAction::Open { target } => open_target(target),
             DesktopAction::Wait { milliseconds } => {
                 thread::sleep(Duration::from_millis(u64::from(*milliseconds)));
                 Ok(())
             }
-            DesktopAction::Key { .. } => Err(ControlError::AdapterRequired("key chord")),
-            DesktopAction::Open { .. } => Err(ControlError::AdapterRequired("open target")),
             DesktopAction::Annotate { .. } => Err(ControlError::AdapterRequired("annotation")),
         }
     }
@@ -121,20 +128,134 @@ impl LiveController {
     }
 }
 
+fn open_target(target: &str) -> Result<(), ControlError> {
+    let trimmed = target.trim();
+    if trimmed.is_empty() {
+        return Err(ControlError::OpenFailed("empty target".into()));
+    }
+    #[cfg(target_os = "macos")]
+    let mut command = {
+        let mut cmd = Command::new("open");
+        if trimmed.contains("://") || trimmed.starts_with('/') {
+            cmd.arg(trimmed);
+        } else {
+            cmd.args(["-a", trimmed]);
+        }
+        cmd
+    };
+    #[cfg(target_os = "linux")]
+    let mut command = {
+        let mut cmd = Command::new("xdg-open");
+        cmd.arg(trimmed);
+        cmd
+    };
+    #[cfg(target_os = "windows")]
+    let mut command = {
+        let mut cmd = Command::new("cmd");
+        cmd.args(["/C", "start", "", trimmed]);
+        cmd
+    };
+
+    let status = command
+        .status()
+        .map_err(|error| ControlError::OpenFailed(error.to_string()))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(ControlError::OpenFailed(format!(
+            "open exited with status {status}"
+        )))
+    }
+}
+
+fn send_key_chord(input: &mut Enigo, key: &str, modifiers: &[String]) -> Result<(), ControlError> {
+    let parsed_mods = modifiers
+        .iter()
+        .map(|modifier| parse_modifier(modifier))
+        .collect::<Result<Vec<_>, _>>()?;
+    let parsed_key = parse_key(key)?;
+
+    for modifier in &parsed_mods {
+        input
+            .key(*modifier, Direction::Press)
+            .map_err(|error| ControlError::Input(error.to_string()))?;
+    }
+    let click_result = input
+        .key(parsed_key, Direction::Click)
+        .map_err(|error| ControlError::Input(error.to_string()));
+    let mut release_result = Ok(());
+    for modifier in parsed_mods.iter().rev() {
+        if let Err(error) = input.key(*modifier, Direction::Release) {
+            release_result = Err(ControlError::Input(error.to_string()));
+        }
+    }
+    click_result.and(release_result)
+}
+
+fn parse_modifier(modifier: &str) -> Result<Key, ControlError> {
+    match modifier.to_ascii_lowercase().as_str() {
+        "cmd" | "meta" | "super" => Ok(Key::Meta),
+        "ctrl" | "control" => Ok(Key::Control),
+        "alt" | "option" => Ok(Key::Alt),
+        "shift" => Ok(Key::Shift),
+        other => Err(ControlError::UnsupportedKey(other.into())),
+    }
+}
+
+fn parse_key(key: &str) -> Result<Key, ControlError> {
+    match key.to_ascii_lowercase().as_str() {
+        "enter" | "return" => Ok(Key::Return),
+        "tab" => Ok(Key::Tab),
+        "space" => Ok(Key::Space),
+        "escape" | "esc" => Ok(Key::Escape),
+        "backspace" => Ok(Key::Backspace),
+        "delete" => Ok(Key::Delete),
+        "up" => Ok(Key::UpArrow),
+        "down" => Ok(Key::DownArrow),
+        "left" => Ok(Key::LeftArrow),
+        "right" => Ok(Key::RightArrow),
+        "home" => Ok(Key::Home),
+        "end" => Ok(Key::End),
+        "pageup" => Ok(Key::PageUp),
+        "pagedown" => Ok(Key::PageDown),
+        other => {
+            let mut chars = other.chars();
+            match (chars.next(), chars.next()) {
+                (Some(character), None) => Ok(Key::Unicode(character)),
+                _ => Err(ControlError::UnsupportedKey(other.into())),
+            }
+        }
+    }
+}
+
 fn select_all(input: &mut Enigo) -> Result<(), ControlError> {
     #[cfg(target_os = "macos")]
-    let modifier = enigo::Key::Meta;
+    let modifier = Key::Meta;
     #[cfg(not(target_os = "macos"))]
-    let modifier = enigo::Key::Control;
+    let modifier = Key::Control;
 
     input
         .key(modifier, Direction::Press)
         .map_err(|error| ControlError::Input(error.to_string()))?;
     let result = input
-        .key(enigo::Key::Unicode('a'), Direction::Click)
+        .key(Key::Unicode('a'), Direction::Click)
         .map_err(|error| ControlError::Input(error.to_string()));
     let release = input
         .key(modifier, Direction::Release)
         .map_err(|error| ControlError::Input(error.to_string()));
     result.and(release)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_common_keys_and_modifiers() {
+        assert_eq!(parse_modifier("cmd").unwrap(), Key::Meta);
+        assert_eq!(parse_modifier("option").unwrap(), Key::Alt);
+        assert_eq!(parse_key("enter").unwrap(), Key::Return);
+        assert_eq!(parse_key("a").unwrap(), Key::Unicode('a'));
+        assert!(parse_key("unknown_key").is_err());
+    }
 }

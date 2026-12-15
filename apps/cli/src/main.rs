@@ -4,6 +4,7 @@ use std::process::Command as ProcessCommand;
 
 use anyhow::{Context, Result};
 use aurelion_core::{Command, DesktopPlan, ScreenBounds};
+use aurelion_integrations::OpenAiCompatibleConfig;
 use aurelion_memory::MemoryStore;
 use aurelion_semantic::{SemanticGraph, capture_frontmost};
 use aurelion_voice::LocalWhisper;
@@ -46,6 +47,7 @@ fn main() -> Result<()> {
             println!("{}", whisper.transcribe(audio)?);
         }
         Some("memory") => handle_memory_cli(&args[1..])?,
+        Some("ask") => handle_ask_cli(&args[1..])?,
         Some("mcp") => run_mcp(io::stdin().lock(), io::stdout().lock())?,
         Some(other) => anyhow::bail!("unknown command: {other}"),
     }
@@ -54,8 +56,22 @@ fn main() -> Result<()> {
 
 fn print_help() {
     println!(
-        "Aurelion\n\nUsage:\n  aurelion desktop\n  aurelion parse '<command>'\n  aurelion observe [max_nodes]\n  aurelion transcribe <audio.wav> [model.bin]\n  aurelion memory add <kind> <text>\n  aurelion memory search <query>\n  aurelion mcp\n"
+        "Aurelion\n\nUsage:\n  aurelion desktop\n  aurelion parse '<command>'\n  aurelion observe [max_nodes]\n  aurelion transcribe <audio.wav> [model.bin]\n  aurelion memory add <kind> <text>\n  aurelion memory search <query>\n  aurelion ask <prompt>\n  aurelion mcp\n"
     );
+}
+
+fn handle_ask_cli(args: &[String]) -> Result<()> {
+    let prompt = args.join(" ");
+    let base_url =
+        std::env::var("AURELION_BASE_URL").unwrap_or_else(|_| "http://127.0.0.1:18080/v1".into());
+    let model = std::env::var("AURELION_MODEL").unwrap_or_else(|_| "qwen2.5-0.5b".into());
+    let api_key = std::env::var("AURELION_API_KEY").ok();
+    let mut config = OpenAiCompatibleConfig::local_llama(base_url, model);
+    config.api_key = api_key;
+    config.system_prompt =
+        Some("You are Aurelion, a concise desktop agent. Respond briefly and clearly.".into());
+    println!("{}", config.chat(&prompt)?);
+    Ok(())
 }
 
 fn default_data_dir() -> PathBuf {

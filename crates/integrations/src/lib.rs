@@ -1,6 +1,10 @@
+pub mod providers;
+
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+
+pub use providers::{ComposioConfig, InstaBoxClient, OpenAiCompatibleConfig, ProviderError};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;

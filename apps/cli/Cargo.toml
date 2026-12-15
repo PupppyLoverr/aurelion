@@ -8,6 +8,7 @@ rust-version.workspace = true
 
 [dependencies]
 aurelion-core = { path = "../../crates/core" }
+aurelion-integrations = { path = "../../crates/integrations" }
 aurelion-memory = { path = "../../crates/memory" }
 aurelion-semantic = { path = "../../crates/semantic" }
 aurelion-voice = { path = "../../crates/voice" }
