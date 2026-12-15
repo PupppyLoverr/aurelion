@@ -116,7 +116,7 @@ for ($i = 0; $i -lt $all.Count -and $elements.Count -lt {limit}; $i++) {{
         ));
     }
     let raw: RawSnapshot = serde_json::from_slice(&output.stdout)?;
-    Ok(convert_raw(revision, raw))
+    Ok(convert_snapshot(revision, raw))
 }
 
 #[cfg(target_os = "linux")]
@@ -206,7 +206,7 @@ print(json.dumps({{
         ));
     }
     let raw: RawSnapshot = serde_json::from_slice(&output.stdout)?;
-    Ok(convert_raw(revision, raw))
+    Ok(convert_snapshot(revision, raw))
 }
 
 #[cfg(target_os = "macos")]
