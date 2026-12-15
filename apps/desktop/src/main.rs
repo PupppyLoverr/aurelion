@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use aurelion_core::{Command, CommandKind};
 use aurelion_integrations::{OpenAiCompatibleConfig, OpenUiNode, parse_openui_lang};
@@ -16,7 +16,7 @@ use aurelion_ui_model::{
 };
 use aurelion_voice::{LocalWhisper, record_utterance};
 use gpui::{
-    App, Bounds, Context, FocusHandle, Focusable, KeyDownEvent, MouseButton, Window,
+    App, Bounds, Context, FocusHandle, Focusable, KeyDownEvent, MouseButton, Point, Window,
     WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div, prelude::*, px, rgba,
     size,
 };
@@ -24,21 +24,27 @@ use gpui_platform::application;
 
 use crate::openui_view::render_openui_node;
 
+const PILL_WIDTH: f32 = 504.0;
+const PILL_HEIGHT: f32 = 58.0;
+const CARD_GAP: f32 = 10.0;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ActivePanel {
     None,
+    Response,
     Settings,
     OpenUi,
 }
 
-type PendingResult = Arc<Mutex<Option<(String, Option<OpenUiNode>)>>>;
+type PendingResult = Arc<Mutex<Option<(String, Option<OpenUiNode>, f32)>>>;
 
 struct AurelionPill {
     state: PillState,
     config: AppConfig,
     history: AppearanceHistory,
     focus: FocusHandle,
-    status: String,
+    response_text: Option<String>,
+    elapsed_secs: Option<f32>,
     panel: ActivePanel,
     openui_card: Option<OpenUiNode>,
     pending_result: PendingResult,
@@ -57,20 +63,29 @@ impl AurelionPill {
             busy: false,
         };
         let history = AppearanceHistory::new(state.appearance.clone());
-        let openui_card = if initial_panel == ActivePanel::OpenUi {
-            Some(sample_status_card(&state, &config))
-        } else {
-            None
+        let (response_text, elapsed_secs, openui_card) = match initial_panel {
+            ActivePanel::Response => (
+                Some(
+                    "Observed Simulator (16 semantic nodes) in Ghost Mode — ready without vision."
+                        .into(),
+                ),
+                Some(0.14),
+                None,
+            ),
+            ActivePanel::OpenUi => (None, Some(0.11), Some(sample_status_card(&state, &config))),
+            ActivePanel::Settings => {
+                state.draft.clear();
+                (None, None, None)
+            }
+            ActivePanel::None => (None, None, None),
         };
-        if initial_panel == ActivePanel::Settings {
-            state.draft.clear();
-        }
         Self {
             state,
             config,
             history,
             focus: cx.focus_handle(),
-            status: "Speak or type… (/ @ #)".into(),
+            response_text,
+            elapsed_secs,
             panel: initial_panel,
             openui_card,
             pending_result: Arc::new(Mutex::new(None)),
@@ -85,18 +100,30 @@ impl AurelionPill {
         let _ = self.config.save(&AppConfig::default_path());
     }
 
-    fn sync_window_height(&self, window: &mut Window) {
+    fn desired_window_height(&self) -> f32 {
         let suggestions = suggest_for_draft(&self.state.draft, 5);
-        let target_height = if !suggestions.is_empty() {
-            72.0 + (suggestions.len() as f32 * 36.0) + 18.0
-        } else {
-            match self.panel {
-                ActivePanel::None => 72.0,
-                ActivePanel::Settings => 316.0,
-                ActivePanel::OpenUi => 296.0,
-            }
-        };
-        window.resize(size(px(720.0), px(target_height)));
+        if !suggestions.is_empty() {
+            return PILL_HEIGHT + CARD_GAP + 46.0 + (suggestions.len() as f32 * 34.0);
+        }
+        match self.panel {
+            ActivePanel::None => PILL_HEIGHT,
+            ActivePanel::Response => PILL_HEIGHT + CARD_GAP + 108.0,
+            ActivePanel::Settings => PILL_HEIGHT + CARD_GAP + 206.0,
+            ActivePanel::OpenUi => PILL_HEIGHT + CARD_GAP + 308.0,
+        }
+    }
+
+    fn sync_window_height(&self, window: &mut Window) {
+        window.resize(size(px(PILL_WIDTH), px(self.desired_window_height())));
+    }
+
+    fn dismiss_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.panel = ActivePanel::None;
+        self.response_text = None;
+        self.openui_card = None;
+        self.elapsed_secs = None;
+        self.sync_window_height(window);
+        cx.notify();
     }
 
     fn cycle_space(&mut self, cx: &mut Context<Self>) {
@@ -123,7 +150,6 @@ impl AurelionPill {
         next.theme = theme;
         if self.history.apply(next).is_ok() {
             self.state.appearance = self.history.current().clone();
-            self.status = format!("Theme: {}", theme.label());
             self.save_config();
         }
         cx.notify();
@@ -131,8 +157,7 @@ impl AurelionPill {
 
     fn adjust_opacity(&mut self, delta: i16, cx: &mut Context<Self>) {
         let mut next = self.state.appearance.clone();
-        let updated = (i16::from(next.opacity) + delta).clamp(20, 100) as u8;
-        next.opacity = updated;
+        next.opacity = (i16::from(next.opacity) + delta).clamp(20, 100) as u8;
         if self.history.apply(next).is_ok() {
             self.state.appearance = self.history.current().clone();
             self.save_config();
@@ -142,8 +167,7 @@ impl AurelionPill {
 
     fn adjust_blur(&mut self, delta: i16, cx: &mut Context<Self>) {
         let mut next = self.state.appearance.clone();
-        let updated = (i16::from(next.blur) + delta).clamp(0, 100) as u8;
-        next.blur = updated;
+        next.blur = (i16::from(next.blur) + delta).clamp(0, 100) as u8;
         if self.history.apply(next).is_ok() {
             self.state.appearance = self.history.current().clone();
             self.save_config();
@@ -154,25 +178,28 @@ impl AurelionPill {
     fn undo_appearance(&mut self, cx: &mut Context<Self>) {
         if self.history.undo() {
             self.state.appearance = self.history.current().clone();
-            self.status = "Reverted UI appearance".into();
             self.save_config();
             cx.notify();
         }
     }
 
-    fn toggle_voice(&mut self, cx: &mut Context<Self>) {
+    fn toggle_voice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.state.listening {
             self.voice_stop.store(true, Ordering::Relaxed);
             self.state.listening = false;
-            self.status = "Voice stopped".into();
             cx.notify();
             return;
         }
         self.state.listening = true;
         self.voice_stop.store(false, Ordering::Relaxed);
-        self.status = "Listening locally (VAD)…".into();
+        self.response_text = Some("Listening locally with silence detection…".into());
+        self.elapsed_secs = None;
+        self.panel = ActivePanel::Response;
+        self.sync_window_height(window);
+
         let pending = Arc::clone(&self.pending_result);
         let stop = Arc::clone(&self.voice_stop);
+        let started = Instant::now();
         std::thread::spawn(move || {
             let model = default_data_dir()
                 .join("models")
@@ -181,7 +208,7 @@ impl AurelionPill {
                 Ok(samples) => {
                     let whisper = LocalWhisper::new("whisper-cli", model);
                     match whisper.transcribe_samples(&samples, 16_000) {
-                        Ok(text) if !text.is_empty() => format!("Heard: {text}"),
+                        Ok(text) if !text.is_empty() => format!("Heard: \"{text}\""),
                         Ok(_) => "No speech detected (0 tokens used)".into(),
                         Err(err) => format!("Voice error: {err}"),
                     }
@@ -189,7 +216,7 @@ impl AurelionPill {
                 Err(err) => format!("Mic unavailable: {err}"),
             };
             if let Ok(mut slot) = pending.lock() {
-                *slot = Some((msg, None));
+                *slot = Some((msg, None, started.elapsed().as_secs_f32()));
             }
         });
         cx.notify();
@@ -218,7 +245,8 @@ impl AurelionPill {
                 self.state.listening = false;
                 self.voice_stop.store(true, Ordering::Relaxed);
                 self.panel = ActivePanel::None;
-                self.status = "Stopped".into();
+                self.response_text = None;
+                self.openui_card = None;
             }
             "enter" => self.submit(window),
             "tab" => {
@@ -248,31 +276,37 @@ impl AurelionPill {
     }
 
     fn submit(&mut self, window: &mut Window) {
+        let started = Instant::now();
         let input = std::mem::take(&mut self.state.draft);
         match Command::parse(&input) {
             Ok(command) => match command.kind {
                 Some(CommandKind::Ghost) => {
                     self.state.mode = ControlMode::Ghost;
-                    self.status = "Ghost Mode active (zero cursor hijack)".into();
+                    self.response_text =
+                        Some("Switched to Ghost Mode (zero cursor hijack).".into());
+                    self.elapsed_secs = Some(started.elapsed().as_secs_f32());
+                    self.panel = ActivePanel::Response;
                     self.save_config();
                 }
                 Some(CommandKind::Live) => {
                     self.state.mode = ControlMode::Live;
-                    self.status = "Live Cursor active (instant takeover)".into();
+                    self.response_text = Some("Switched to Live Cursor (instant takeover).".into());
+                    self.elapsed_secs = Some(started.elapsed().as_secs_f32());
+                    self.panel = ActivePanel::Response;
                     self.save_config();
                 }
                 Some(CommandKind::Vm) => {
                     self.state.space = ExecutionSpace::LocalVm;
                     self.openui_card = Some(vm_overview_card());
+                    self.elapsed_secs = Some(started.elapsed().as_secs_f32());
                     self.panel = ActivePanel::OpenUi;
-                    self.status = "Switched to Local VM space".into();
                     self.save_config();
                 }
                 Some(CommandKind::Cloud) => {
                     self.state.space = ExecutionSpace::Cloud;
                     self.openui_card = Some(cloud_overview_card());
+                    self.elapsed_secs = Some(started.elapsed().as_secs_f32());
                     self.panel = ActivePanel::OpenUi;
-                    self.status = "Switched to Cloud space (InstaBox / SSH)".into();
                     self.save_config();
                 }
                 Some(CommandKind::Ui) | Some(CommandKind::Model) => {
@@ -281,40 +315,43 @@ impl AurelionPill {
                     } else {
                         ActivePanel::Settings
                     };
-                    self.status = "Appearance & harness settings".into();
                 }
                 Some(CommandKind::Swarm) => {
                     self.openui_card = Some(swarm_overview_card(&command.prompt));
+                    self.elapsed_secs = Some(started.elapsed().as_secs_f32());
                     self.panel = ActivePanel::OpenUi;
-                    self.status = "Swarm Mission Control ready".into();
                 }
                 Some(CommandKind::Status) => {
                     self.openui_card = Some(sample_status_card(&self.state, &self.config));
+                    self.elapsed_secs = Some(started.elapsed().as_secs_f32());
                     self.panel = ActivePanel::OpenUi;
-                    self.status = "System status".into();
                 }
                 Some(CommandKind::Undo) => {
-                    if self.history.undo() {
+                    let msg = if self.history.undo() {
                         self.state.appearance = self.history.current().clone();
-                        self.status = "Undid last appearance change".into();
                         self.save_config();
+                        "Reverted last appearance change."
                     } else {
-                        self.status = "Nothing to undo".into();
-                    }
+                        "Nothing to undo."
+                    };
+                    self.response_text = Some(msg.into());
+                    self.elapsed_secs = Some(started.elapsed().as_secs_f32());
+                    self.panel = ActivePanel::Response;
                 }
                 Some(CommandKind::Stop) => {
                     self.state.busy = false;
                     self.state.listening = false;
                     self.voice_stop.store(true, Ordering::Relaxed);
                     self.panel = ActivePanel::None;
-                    self.status = "Stopped".into();
                 }
                 _ => {
                     self.dispatch_agent_prompt(input);
                 }
             },
             Err(error) => {
-                self.status = error.to_string();
+                self.response_text = Some(error.to_string());
+                self.elapsed_secs = Some(started.elapsed().as_secs_f32());
+                self.panel = ActivePanel::Response;
             }
         }
         self.sync_window_height(window);
@@ -322,9 +359,13 @@ impl AurelionPill {
 
     fn dispatch_agent_prompt(&mut self, prompt: String) {
         self.state.busy = true;
-        self.status = "Observing screen & planning…".into();
+        self.response_text = Some("Observing semantic screen & planning…".into());
+        self.elapsed_secs = None;
+        self.panel = ActivePanel::Response;
+
         let pending = Arc::clone(&self.pending_result);
         let openui_enabled = self.config.openui_enabled;
+        let started = Instant::now();
         std::thread::spawn(move || {
             let semantic_context = capture_frontmost(1, 30)
                 .ok()
@@ -354,25 +395,22 @@ impl AurelionPill {
             let full_prompt = format!(
                 "User request: {prompt}\nMemory: {memory_context}\nSemantic screen:\n{semantic_context}"
             );
+            let elapsed = started.elapsed().as_secs_f32();
             let outcome = match llm.chat(&full_prompt) {
                 Ok(reply) => {
                     let card = if openui_enabled {
-                        parse_openui_lang(&reply).ok().or_else(|| {
-                            Some(OpenUiNode::Card {
-                                title: "Aurelion".into(),
-                                children: vec![OpenUiNode::Text {
-                                    text: reply.clone(),
-                                }],
-                            })
-                        })
+                        parse_openui_lang(&reply).ok()
                     } else {
                         None
                     };
-                    (reply, card)
+                    (reply, card, elapsed)
                 }
                 Err(err) => (
-                    format!("Local model offline ({err}); start llama-server or configure harness"),
+                    format!(
+                        "Local model offline ({err}); start llama-server or connect a harness."
+                    ),
                     None,
+                    elapsed,
                 ),
             };
             if let Ok(mut slot) = pending.lock() {
@@ -383,14 +421,17 @@ impl AurelionPill {
 
     fn poll_background(&mut self, window: &mut Window) {
         if let Ok(mut slot) = self.pending_result.lock()
-            && let Some((msg, card)) = slot.take()
+            && let Some((msg, card, elapsed)) = slot.take()
         {
             self.state.busy = false;
             self.state.listening = false;
-            self.status = msg;
+            self.elapsed_secs = Some(elapsed);
             if let Some(card) = card {
                 self.openui_card = Some(card);
                 self.panel = ActivePanel::OpenUi;
+            } else {
+                self.response_text = Some(msg);
+                self.panel = ActivePanel::Response;
             }
             self.sync_window_height(window);
         }
@@ -401,6 +442,26 @@ impl Focusable for AurelionPill {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
         self.focus.clone()
     }
+}
+
+/// Crisp vector-like 5-bar waveform inside the circular sky-blue voice button.
+fn waveform_bars(listening: bool) -> impl IntoElement {
+    let heights = if listening {
+        [10.0, 18.0, 14.0, 20.0, 10.0]
+    } else {
+        [6.0, 12.0, 17.0, 12.0, 6.0]
+    };
+    let mut row = div().flex().items_center().justify_center().gap(px(2.5));
+    for h in heights {
+        row = row.child(
+            div()
+                .w(px(2.5))
+                .h(px(h))
+                .rounded_full()
+                .bg(rgba(0xffffffff)),
+        );
+    }
+    row
 }
 
 impl Render for AurelionPill {
@@ -418,66 +479,419 @@ impl Render for AurelionPill {
             ControlMode::Live => "Live",
             ControlMode::Ghost => "Ghost",
         };
-        let display_text = if self.state.draft.is_empty() {
-            self.status.clone()
-        } else {
-            self.state.draft.clone()
-        };
         let suggestions = suggest_for_draft(&self.state.draft, 5);
+        let has_card = !suggestions.is_empty() || self.panel != ActivePanel::None;
 
-        let pill_row = div()
+        let mut container = div()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::handle_key))
+            .flex()
+            .flex_col()
+            .justify_end()
+            .gap(px(CARD_GAP))
+            .w_full()
+            .h_full()
+            .text_color(rgba(palette.text))
+            .font_family("Roboto");
+
+        if has_card {
+            let elapsed_label = self
+                .elapsed_secs
+                .map(|s| format!("{s:.2} s"))
+                .unwrap_or_default();
+
+            let header = div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .text_color(rgba(palette.accent))
+                                .child("➤"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(13.5))
+                                .text_color(rgba(palette.text))
+                                .child("aurelion"),
+                        )
+                        .child(
+                            div()
+                                .id("card-space-chip")
+                                .cursor_pointer()
+                                .px_2()
+                                .py(px(1.0))
+                                .rounded_full()
+                                .bg(rgba(palette.input))
+                                .text_size(px(11.0))
+                                .text_color(rgba(palette.muted_text))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, _, cx| this.cycle_space(cx)),
+                                )
+                                .child(format!("{space} · {mode}")),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(rgba(palette.muted_text))
+                                .child(elapsed_label),
+                        )
+                        .child(
+                            div()
+                                .id("close-card")
+                                .cursor_pointer()
+                                .px_1()
+                                .text_size(px(14.0))
+                                .text_color(rgba(palette.muted_text))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, window, cx| {
+                                        this.dismiss_card(window, cx);
+                                    }),
+                                )
+                                .child("×"),
+                        ),
+                );
+
+            let mut card = div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .w_full()
+                .px_4()
+                .py_3()
+                .rounded(px(20.0))
+                .bg(rgba(surface))
+                .border_1()
+                .border_color(rgba(palette.border))
+                .child(header);
+
+            if !suggestions.is_empty() {
+                let mut list = div().flex().flex_col().gap_1();
+                for (idx, item) in suggestions.into_iter().enumerate() {
+                    let insert_value = item.insert.clone();
+                    list = list.child(
+                        div()
+                            .id(("suggestion", idx))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .bg(rgba(if idx == 0 { palette.input } else { 0x00000000 }))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, window, cx| {
+                                    this.apply_suggestion(&insert_value, window, cx);
+                                }),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .text_color(rgba(palette.text))
+                                    .child(item.insert),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(rgba(palette.muted_text))
+                                    .child(item.description),
+                            ),
+                    );
+                }
+                card = card.child(list);
+            } else if self.panel == ActivePanel::Response
+                && let Some(text) = &self.response_text
+            {
+                card = card.child(
+                    div()
+                        .text_size(px(14.0))
+                        .text_color(rgba(palette.text))
+                        .child(text.clone()),
+                );
+            } else if self.panel == ActivePanel::Settings {
+                let mut theme_row = div().flex().items_center().gap_1();
+                for (idx, theme) in ThemeKind::ALL.into_iter().enumerate() {
+                    let selected = self.state.appearance.theme == theme;
+                    theme_row = theme_row.child(
+                        div()
+                            .id(("theme-btn", idx))
+                            .cursor_pointer()
+                            .px_2()
+                            .py_1()
+                            .rounded_full()
+                            .bg(rgba(if selected {
+                                palette.accent
+                            } else {
+                                palette.input
+                            }))
+                            .text_size(px(11.5))
+                            .text_color(rgba(if selected { 0xffffffff } else { palette.text }))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| this.set_theme(theme, cx)),
+                            )
+                            .child(theme.label()),
+                    );
+                }
+
+                let mut harness_row = div().flex().items_center().gap_1();
+                for (idx, name) in [
+                    "local-llama",
+                    "codex",
+                    "claude",
+                    "antigravity",
+                    "opencode",
+                    "pi",
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let selected = self.config.active_harness == name;
+                    let chosen = name.to_string();
+                    harness_row = harness_row.child(
+                        div()
+                            .id(("harness-btn", idx))
+                            .cursor_pointer()
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .bg(rgba(if selected {
+                                palette.accent
+                            } else {
+                                palette.input
+                            }))
+                            .text_size(px(11.5))
+                            .text_color(rgba(if selected { 0xffffffff } else { palette.text }))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.config.active_harness = chosen.clone();
+                                    this.save_config();
+                                    cx.notify();
+                                }),
+                            )
+                            .child(name),
+                    );
+                }
+
+                let controls_row = div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(rgba(palette.muted_text))
+                                    .child(format!("Opacity {}%", self.state.appearance.opacity)),
+                            )
+                            .child(
+                                div()
+                                    .id("op-minus")
+                                    .cursor_pointer()
+                                    .px_2()
+                                    .rounded_md()
+                                    .bg(rgba(palette.input))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, _, cx| this.adjust_opacity(-10, cx)),
+                                    )
+                                    .child("-"),
+                            )
+                            .child(
+                                div()
+                                    .id("op-plus")
+                                    .cursor_pointer()
+                                    .px_2()
+                                    .rounded_md()
+                                    .bg(rgba(palette.input))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, _, cx| this.adjust_opacity(10, cx)),
+                                    )
+                                    .child("+"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(rgba(palette.muted_text))
+                                    .child(format!("Blur {}%", self.state.appearance.blur)),
+                            )
+                            .child(
+                                div()
+                                    .id("blur-minus")
+                                    .cursor_pointer()
+                                    .px_2()
+                                    .rounded_md()
+                                    .bg(rgba(palette.input))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, _, cx| this.adjust_blur(-10, cx)),
+                                    )
+                                    .child("-"),
+                            )
+                            .child(
+                                div()
+                                    .id("blur-plus")
+                                    .cursor_pointer()
+                                    .px_2()
+                                    .rounded_md()
+                                    .bg(rgba(palette.input))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, _, cx| this.adjust_blur(10, cx)),
+                                    )
+                                    .child("+"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("undo-ui")
+                            .cursor_pointer()
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .bg(rgba(palette.input))
+                            .text_size(px(11.5))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| this.undo_appearance(cx)),
+                            )
+                            .child("Undo"),
+                    );
+
+                let toggles_row = div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("toggle-mode")
+                            .cursor_pointer()
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .bg(rgba(palette.input))
+                            .text_size(px(11.5))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| this.toggle_mode(cx)),
+                            )
+                            .child(format!("Mode: {mode}")),
+                    )
+                    .child(
+                        div()
+                            .id("toggle-openui")
+                            .cursor_pointer()
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .bg(rgba(palette.input))
+                            .text_size(px(11.5))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    this.config.openui_enabled = !this.config.openui_enabled;
+                                    this.save_config();
+                                    cx.notify();
+                                }),
+                            )
+                            .child(format!(
+                                "OpenUI: {}",
+                                if self.config.openui_enabled {
+                                    "On"
+                                } else {
+                                    "Off"
+                                }
+                            )),
+                    )
+                    .child(
+                        div()
+                            .id("toggle-vision")
+                            .cursor_pointer()
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .bg(rgba(palette.input))
+                            .text_size(px(11.5))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    this.config.vision_allowed = !this.config.vision_allowed;
+                                    this.save_config();
+                                    cx.notify();
+                                }),
+                            )
+                            .child(format!(
+                                "Vision: {}",
+                                if self.config.vision_allowed {
+                                    "Allowed"
+                                } else {
+                                    "Fallback Only"
+                                }
+                            )),
+                    );
+
+                card = card
+                    .child(theme_row)
+                    .child(controls_row)
+                    .child(harness_row)
+                    .child(toggles_row);
+            } else if self.panel == ActivePanel::OpenUi
+                && let Some(node) = &self.openui_card
+            {
+                card = card.child(render_openui_node(node, palette));
+            }
+
+            container = container.child(card);
+        }
+
+        // Bottom floating capsule pill — exact meatproxy-inspired restraint:
+        // left chevron toggle | borderless input ("Speak or type") | vibrant blue waveform button
+        let pill = div()
             .flex()
             .items_center()
             .gap_3()
             .w_full()
-            .h(px(72.0))
-            .px_4()
+            .h(px(PILL_HEIGHT))
+            .pl_4()
+            .pr(px(9.0))
+            .rounded_full()
+            .bg(rgba(surface))
+            .border_1()
+            .border_color(rgba(palette.border))
             .child(
                 div()
-                    .id("space-button")
+                    .id("drawer-chevron")
                     .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_3()
-                    .h_9()
-                    .rounded_full()
-                    .bg(rgba(palette.input))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| this.cycle_space(cx)),
-                    )
-                    .child(div().size_2().rounded_full().bg(rgba(palette.accent)))
-                    .child(format!("{space} · {mode}")),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .h_10()
-                    .flex()
-                    .items_center()
-                    .px_3()
-                    .rounded_lg()
-                    .bg(rgba(palette.input))
-                    .text_color(rgba(if self.state.draft.is_empty() {
-                        palette.muted_text
-                    } else {
-                        palette.text
-                    }))
-                    .child(display_text),
-            )
-            .child(
-                div()
-                    .id("settings-button")
-                    .cursor_pointer()
-                    .px_2()
-                    .h_9()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .bg(rgba(palette.input))
-                    .text_size(px(12.0))
+                    .px_1()
+                    .text_size(px(14.0))
                     .text_color(rgba(palette.muted_text))
                     .on_mouse_down(
                         MouseButton::Left,
@@ -491,368 +905,45 @@ impl Render for AurelionPill {
                             cx.notify();
                         }),
                     )
-                    .child("UI"),
+                    .child(if self.panel == ActivePanel::Settings {
+                        "⌃"
+                    } else {
+                        "⌄"
+                    }),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .text_size(px(16.0))
+                    .text_color(rgba(if self.state.draft.is_empty() {
+                        palette.muted_text
+                    } else {
+                        palette.text
+                    }))
+                    .child(if self.state.draft.is_empty() {
+                        "Speak or type".to_string()
+                    } else {
+                        self.state.draft.clone()
+                    }),
             )
             .child(
                 div()
                     .id("voice-button")
                     .cursor_pointer()
-                    .size_10()
+                    .size(px(40.0))
                     .flex()
                     .items_center()
                     .justify_center()
                     .rounded_full()
-                    .bg(rgba(if self.state.listening {
-                        palette.accent
-                    } else {
-                        palette.input
-                    }))
-                    .text_color(rgba(if self.state.listening {
-                        0x0b0d10ff
-                    } else {
-                        palette.text
-                    }))
+                    .bg(rgba(palette.accent))
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|this, _, _, cx| this.toggle_voice(cx)),
+                        cx.listener(|this, _, window, cx| this.toggle_voice(window, cx)),
                     )
-                    .child(if self.state.listening { "■" } else { "●" }),
+                    .child(waveform_bars(self.state.listening)),
             );
 
-        let mut root = div()
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(Self::handle_key))
-            .flex()
-            .flex_col()
-            .w_full()
-            .h_full()
-            .bg(rgba(surface))
-            .border_1()
-            .border_color(rgba(palette.border))
-            .rounded(px(self.state.appearance.radius))
-            .text_color(rgba(palette.text))
-            .text_size(px(14.0))
-            .font_family("Roboto")
-            .child(pill_row);
-
-        if !suggestions.is_empty() {
-            let mut list = div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .px_4()
-                .pb_3()
-                .border_t_1()
-                .border_color(rgba(palette.border));
-            for (idx, item) in suggestions.into_iter().enumerate() {
-                let insert_value = item.insert.clone();
-                list = list.child(
-                    div()
-                        .id(("suggestion", idx))
-                        .cursor_pointer()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .px_3()
-                        .py_1()
-                        .rounded_md()
-                        .bg(rgba(if idx == 0 { palette.input } else { 0x00000000 }))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, window, cx| {
-                                this.apply_suggestion(&insert_value, window, cx);
-                            }),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(13.0))
-                                .text_color(rgba(palette.text))
-                                .child(item.insert),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .text_color(rgba(palette.muted_text))
-                                .child(item.description),
-                        ),
-                );
-            }
-            root = root.child(list);
-        } else if self.panel == ActivePanel::Settings {
-            let mut theme_row = div().flex().items_center().gap_2();
-            for (idx, theme) in ThemeKind::ALL.into_iter().enumerate() {
-                let selected = self.state.appearance.theme == theme;
-                theme_row = theme_row.child(
-                    div()
-                        .id(("theme-btn", idx))
-                        .cursor_pointer()
-                        .px_3()
-                        .py_1()
-                        .rounded_full()
-                        .bg(rgba(if selected {
-                            palette.accent
-                        } else {
-                            palette.input
-                        }))
-                        .text_size(px(12.0))
-                        .text_color(rgba(if selected { 0x0b0d10ff } else { palette.text }))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, _, cx| this.set_theme(theme, cx)),
-                        )
-                        .child(theme.label()),
-                );
-            }
-
-            let mut harness_row = div().flex().items_center().gap_2();
-            let harness_names = [
-                "local-llama",
-                "codex",
-                "claude",
-                "antigravity",
-                "opencode",
-                "pi",
-            ];
-            for (idx, name) in harness_names.into_iter().enumerate() {
-                let selected = self.config.active_harness == name;
-                let chosen = name.to_string();
-                harness_row = harness_row.child(
-                    div()
-                        .id(("harness-btn", idx))
-                        .cursor_pointer()
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .bg(rgba(if selected {
-                            palette.accent
-                        } else {
-                            palette.input
-                        }))
-                        .text_size(px(12.0))
-                        .text_color(rgba(if selected { 0x0b0d10ff } else { palette.text }))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, _, cx| {
-                                this.config.active_harness = chosen.clone();
-                                this.status = format!("Harness: {}", this.config.active_harness);
-                                this.save_config();
-                                cx.notify();
-                            }),
-                        )
-                        .child(name),
-                );
-            }
-
-            let controls_row = div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_3()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .text_color(rgba(palette.muted_text))
-                                .child(format!("Opacity {}%", self.state.appearance.opacity)),
-                        )
-                        .child(
-                            div()
-                                .id("op-minus")
-                                .cursor_pointer()
-                                .px_2()
-                                .rounded_md()
-                                .bg(rgba(palette.input))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|this, _, _, cx| this.adjust_opacity(-10, cx)),
-                                )
-                                .child("-"),
-                        )
-                        .child(
-                            div()
-                                .id("op-plus")
-                                .cursor_pointer()
-                                .px_2()
-                                .rounded_md()
-                                .bg(rgba(palette.input))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|this, _, _, cx| this.adjust_opacity(10, cx)),
-                                )
-                                .child("+"),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .text_color(rgba(palette.muted_text))
-                                .child(format!("Blur {}%", self.state.appearance.blur)),
-                        )
-                        .child(
-                            div()
-                                .id("blur-minus")
-                                .cursor_pointer()
-                                .px_2()
-                                .rounded_md()
-                                .bg(rgba(palette.input))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|this, _, _, cx| this.adjust_blur(-10, cx)),
-                                )
-                                .child("-"),
-                        )
-                        .child(
-                            div()
-                                .id("blur-plus")
-                                .cursor_pointer()
-                                .px_2()
-                                .rounded_md()
-                                .bg(rgba(palette.input))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|this, _, _, cx| this.adjust_blur(10, cx)),
-                                )
-                                .child("+"),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("undo-ui")
-                        .cursor_pointer()
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .bg(rgba(palette.input))
-                        .text_size(px(12.0))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, cx| this.undo_appearance(cx)),
-                        )
-                        .child("Undo"),
-                );
-
-            let toggles_row = div()
-                .flex()
-                .items_center()
-                .gap_3()
-                .child(
-                    div()
-                        .id("toggle-mode")
-                        .cursor_pointer()
-                        .px_3()
-                        .py_1()
-                        .rounded_md()
-                        .bg(rgba(palette.input))
-                        .text_size(px(12.0))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, cx| this.toggle_mode(cx)),
-                        )
-                        .child(format!("Control: {mode}")),
-                )
-                .child(
-                    div()
-                        .id("toggle-openui")
-                        .cursor_pointer()
-                        .px_3()
-                        .py_1()
-                        .rounded_md()
-                        .bg(rgba(palette.input))
-                        .text_size(px(12.0))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
-                                this.config.openui_enabled = !this.config.openui_enabled;
-                                this.save_config();
-                                cx.notify();
-                            }),
-                        )
-                        .child(format!(
-                            "OpenUI: {}",
-                            if self.config.openui_enabled {
-                                "On"
-                            } else {
-                                "Off"
-                            }
-                        )),
-                )
-                .child(
-                    div()
-                        .id("toggle-vision")
-                        .cursor_pointer()
-                        .px_3()
-                        .py_1()
-                        .rounded_md()
-                        .bg(rgba(palette.input))
-                        .text_size(px(12.0))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
-                                this.config.vision_allowed = !this.config.vision_allowed;
-                                this.save_config();
-                                cx.notify();
-                            }),
-                        )
-                        .child(format!(
-                            "Vision: {}",
-                            if self.config.vision_allowed {
-                                "Allowed"
-                            } else {
-                                "Fallback Only"
-                            }
-                        )),
-                );
-
-            root = root.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .px_4()
-                    .py_3()
-                    .border_t_1()
-                    .border_color(rgba(palette.border))
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(rgba(palette.muted_text))
-                            .child("Theme"),
-                    )
-                    .child(theme_row)
-                    .child(controls_row)
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(rgba(palette.muted_text))
-                            .child("Harness / Provider"),
-                    )
-                    .child(harness_row)
-                    .child(toggles_row),
-            );
-        } else if self.panel == ActivePanel::OpenUi
-            && let Some(card) = &self.openui_card
-        {
-            root = root.child(
-                div()
-                    .px_4()
-                    .pb_3()
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(rgba(palette.border))
-                    .child(render_openui_node(card, palette)),
-            );
-        }
-
-        root
+        container.child(pill)
     }
 }
 
@@ -865,10 +956,10 @@ fn default_data_dir() -> PathBuf {
 
 fn sample_status_card(state: &PillState, config: &AppConfig) -> OpenUiNode {
     OpenUiNode::Card {
-        title: "Aurelion Status · Vision-Free Semantic Core".into(),
+        title: "Vision-Free Semantic Core".into(),
         children: vec![
             OpenUiNode::Table {
-                columns: vec!["Subsystem".into(), "Active Setting".into(), "State".into()],
+                columns: vec!["Subsystem".into(), "Setting".into(), "State".into()],
                 rows: vec![
                     vec![
                         "Space".into(),
@@ -893,8 +984,8 @@ fn sample_status_card(state: &PillState, config: &AppConfig) -> OpenUiNode {
             },
             OpenUiNode::Confirm {
                 id: "openui-ready".into(),
-                title: "Native OpenUI Renderer Active".into(),
-                detail: "Interactive cards, tables, forms, and confirmations render natively in gpui-fast.".into(),
+                title: "Native OpenUI Ready".into(),
+                detail: "Cards, tables, forms & confirmations render natively in gpui-fast.".into(),
                 confirm_label: "Run /swarm".into(),
                 destructive: false,
             },
@@ -904,7 +995,7 @@ fn sample_status_card(state: &PillState, config: &AppConfig) -> OpenUiNode {
 
 fn swarm_overview_card(prompt: &str) -> OpenUiNode {
     let task = if prompt.trim().is_empty() {
-        "Idle — ready to dispatch parallel teammates".to_string()
+        "Ready to dispatch parallel teammates across spaces.".to_string()
     } else {
         format!("Task: {prompt}")
     };
@@ -913,7 +1004,7 @@ fn swarm_overview_card(prompt: &str) -> OpenUiNode {
         children: vec![
             OpenUiNode::Text { text: task },
             OpenUiNode::Table {
-                columns: vec!["Teammate".into(), "Role".into(), "Default Space".into()],
+                columns: vec!["Teammate".into(), "Role".into(), "Space".into()],
                 rows: vec![
                     vec!["@atlas".into(), "Systems & Code".into(), "Local".into()],
                     vec!["@nova".into(), "Research & Plan".into(), "Cloud".into()],
@@ -943,25 +1034,25 @@ fn vm_overview_card() -> OpenUiNode {
             vec![
                 "omarchy-dev".into(),
                 "Omarchy".into(),
-                "4 vCPU · 4096 MiB · Preset".into(),
+                "4 vCPU · 4096 MiB".into(),
             ],
             vec![
                 "linux-box".into(),
                 "Linux".into(),
-                "2 vCPU · 2048 MiB · Preset".into(),
+                "2 vCPU · 2048 MiB".into(),
             ],
             vec![
                 "win-agent".into(),
                 "Windows".into(),
-                "4 vCPU · 8192 MiB · Preset".into(),
+                "4 vCPU · 8192 MiB".into(),
             ],
         ],
     };
     let _ = GuestOs::Omarchy;
     OpenUiNode::Card {
-        title: "Isolated Local VM Spaces (Optional Runtime)".into(),
+        title: "Isolated Local VM Spaces".into(),
         children: vec![OpenUiNode::Table {
-            columns: vec!["Name".into(), "Guest OS".into(), "Resources".into()],
+            columns: vec!["Name".into(), "Guest".into(), "Resources".into()],
             rows,
         }],
     }
@@ -969,13 +1060,13 @@ fn vm_overview_card() -> OpenUiNode {
 
 fn cloud_overview_card() -> OpenUiNode {
     OpenUiNode::Card {
-        title: "Cloud Spaces · InstaBox Free Tier & BYO SSH/Tailscale".into(),
+        title: "Cloud Spaces · InstaBox & SSH".into(),
         children: vec![OpenUiNode::Table {
             columns: vec!["Provider".into(), "Spec".into(), "Connection".into()],
             rows: vec![
                 vec![
                     "InstaBox ($0/mo)".into(),
-                    "4 vCPU · 8 GiB RAM · 20 GiB".into(),
+                    "4 vCPU · 8 GiB · 20 GiB".into(),
                     "API Key / Auto-Resume".into(),
                 ],
                 vec![
@@ -988,13 +1079,41 @@ fn cloud_overview_card() -> OpenUiNode {
     }
 }
 
+fn bottom_centered_bounds(width: f32, height: f32, cx: &App) -> Bounds<gpui::Pixels> {
+    if let Some(display) = cx.primary_display() {
+        let screen = display.bounds();
+        let x = screen.origin.x + (screen.size.width - px(width)) / 2.0;
+        let y = screen.origin.y + screen.size.height - px(height) - px(108.0);
+        Bounds::new(Point { x, y }, size(px(width), px(height)))
+    } else {
+        Bounds::centered(None, size(px(width), px(height)), cx)
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (initial_panel, initial_draft, initial_height) = match args.first().map(String::as_str) {
-        Some("--settings") => (ActivePanel::Settings, String::new(), 316.0),
-        Some("--openui") => (ActivePanel::OpenUi, String::new(), 296.0),
-        Some("--autocomplete") => (ActivePanel::None, "/s".into(), 270.0),
-        _ => (ActivePanel::None, String::new(), 72.0),
+        Some("--response") => (
+            ActivePanel::Response,
+            String::new(),
+            PILL_HEIGHT + CARD_GAP + 108.0,
+        ),
+        Some("--settings") => (
+            ActivePanel::Settings,
+            String::new(),
+            PILL_HEIGHT + CARD_GAP + 206.0,
+        ),
+        Some("--openui") => (
+            ActivePanel::OpenUi,
+            String::new(),
+            PILL_HEIGHT + CARD_GAP + 308.0,
+        ),
+        Some("--autocomplete") => (
+            ActivePanel::None,
+            "/s".into(),
+            PILL_HEIGHT + CARD_GAP + 46.0 + (5.0 * 34.0),
+        ),
+        _ => (ActivePanel::None, String::new(), PILL_HEIGHT),
     };
 
     application().run(move |cx: &mut App| {
@@ -1006,7 +1125,7 @@ fn main() {
                 .into(),
             )
             .expect("load bundled font");
-        let bounds = Bounds::centered(None, size(px(720.0), px(initial_height)), cx);
+        let bounds = bottom_centered_bounds(PILL_WIDTH, initial_height, cx);
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -1014,7 +1133,7 @@ fn main() {
                 kind: WindowKind::PopUp,
                 is_resizable: false,
                 is_minimizable: false,
-                window_background: WindowBackgroundAppearance::Blurred,
+                window_background: WindowBackgroundAppearance::Transparent,
                 ..Default::default()
             },
             move |window, cx| {
