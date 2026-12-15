@@ -1,5 +1,9 @@
+pub mod autocomplete;
+
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+
+pub use autocomplete::{Suggestion, SuggestionKind, suggest_for_draft};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -138,6 +142,47 @@ impl Appearance {
         }
         Ok(())
     }
+
+    pub fn effective_surface(&self) -> u32 {
+        let base = self.theme.palette().surface;
+        let alpha = ((u32::from(self.opacity) * 255) / 100).clamp(0, 255);
+        (base & 0xffff_ff00) | alpha
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct AppearanceHistory {
+    current: Appearance,
+    undo_stack: Vec<Appearance>,
+}
+
+impl AppearanceHistory {
+    pub fn new(initial: Appearance) -> Self {
+        Self {
+            current: initial,
+            undo_stack: Vec::new(),
+        }
+    }
+
+    pub fn current(&self) -> &Appearance {
+        &self.current
+    }
+
+    pub fn apply(&mut self, next: Appearance) -> Result<(), AppearanceError> {
+        next.validate()?;
+        self.undo_stack.push(self.current.clone());
+        self.current = next;
+        Ok(())
+    }
+
+    pub fn undo(&mut self) -> bool {
+        if let Some(previous) = self.undo_stack.pop() {
+            self.current = previous;
+            true
+        } else {
+            false
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -178,5 +223,20 @@ mod tests {
             assert_eq!(theme.palette().accent & 0xff, 0xff);
             assert!(!theme.label().is_empty());
         }
+    }
+
+    #[test]
+    fn appearance_history_applies_and_undoes() {
+        let mut history = AppearanceHistory::new(Appearance::default());
+        let next = Appearance {
+            theme: ThemeKind::Acrylic,
+            opacity: 50,
+            ..Default::default()
+        };
+        history.apply(next).unwrap();
+        assert_eq!(history.current().theme, ThemeKind::Acrylic);
+        assert_eq!(history.current().effective_surface() & 0xff, 127);
+        assert!(history.undo());
+        assert_eq!(history.current().theme, ThemeKind::LiquidGlass);
     }
 }

@@ -1,7 +1,9 @@
 use std::borrow::Cow;
 
 use aurelion_core::{Command, CommandKind};
-use aurelion_ui_model::{ControlMode, ExecutionSpace, PillState, ThemeKind};
+use aurelion_ui_model::{
+    AppearanceHistory, ControlMode, ExecutionSpace, PillState, ThemeKind, suggest_for_draft,
+};
 use gpui::{
     App, Bounds, Context, FocusHandle, Focusable, KeyDownEvent, MouseButton, Window,
     WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div, prelude::*, px, rgba,
@@ -11,6 +13,7 @@ use gpui_platform::application;
 
 struct AurelionPill {
     state: PillState,
+    history: AppearanceHistory,
     focus: FocusHandle,
     status: String,
     theme_index: usize,
@@ -18,10 +21,13 @@ struct AurelionPill {
 
 impl AurelionPill {
     fn new(cx: &mut Context<Self>) -> Self {
+        let state = PillState::default();
+        let history = AppearanceHistory::new(state.appearance.clone());
         Self {
-            state: PillState::default(),
+            state,
+            history,
             focus: cx.focus_handle(),
-            status: "Ready".into(),
+            status: "Speak or type… (/ @ #)".into(),
             theme_index: 0,
         }
     }
@@ -45,8 +51,23 @@ impl AurelionPill {
 
     fn cycle_theme(&mut self, cx: &mut Context<Self>) {
         self.theme_index = (self.theme_index + 1) % ThemeKind::ALL.len();
-        self.state.appearance.theme = ThemeKind::ALL[self.theme_index];
-        self.status = format!("Theme: {}", self.state.appearance.theme.label());
+        let mut next = self.state.appearance.clone();
+        next.theme = ThemeKind::ALL[self.theme_index];
+        if self.history.apply(next).is_ok() {
+            self.state.appearance = self.history.current().clone();
+            self.status = format!("Theme: {}", self.state.appearance.theme.label());
+        }
+        cx.notify();
+    }
+
+    fn apply_suggestion(&mut self, insert: &str, cx: &mut Context<Self>) {
+        let mut parts: Vec<&str> = self.state.draft.split_whitespace().collect();
+        if parts.is_empty() {
+            self.state.draft = format!("{insert} ");
+        } else {
+            *parts.last_mut().unwrap() = insert;
+            self.state.draft = format!("{} ", parts.join(" "));
+        }
         cx.notify();
     }
 
@@ -62,7 +83,15 @@ impl AurelionPill {
                 self.status = "Stopped".into();
             }
             "enter" => self.submit(),
-            "tab" => self.cycle_theme(cx),
+            "tab" => {
+                let suggestions = suggest_for_draft(&self.state.draft, 1);
+                if let Some(first) = suggestions.first() {
+                    self.apply_suggestion(&first.insert, cx);
+                    return;
+                }
+                self.cycle_theme(cx);
+                return;
+            }
             _ => {
                 if let Some(character) = &event.keystroke.key_char
                     && !event.keystroke.modifiers.control
@@ -89,9 +118,18 @@ impl AurelionPill {
                         self.state.busy = false;
                         self.state.listening = false;
                     }
+                    Some(CommandKind::Undo) => {
+                        if self.history.undo() {
+                            self.state.appearance = self.history.current().clone();
+                        }
+                    }
                     Some(CommandKind::Ui) => {
                         self.theme_index = (self.theme_index + 1) % ThemeKind::ALL.len();
-                        self.state.appearance.theme = ThemeKind::ALL[self.theme_index];
+                        let mut next = self.state.appearance.clone();
+                        next.theme = ThemeKind::ALL[self.theme_index];
+                        if self.history.apply(next).is_ok() {
+                            self.state.appearance = self.history.current().clone();
+                        }
                     }
                     _ => {}
                 }
@@ -116,6 +154,7 @@ impl Focusable for AurelionPill {
 impl Render for AurelionPill {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.state.appearance.theme.palette();
+        let surface = self.state.appearance.effective_surface();
         let space = match self.state.space {
             ExecutionSpace::Local => "Local",
             ExecutionSpace::LocalVm => "VM",
@@ -140,7 +179,7 @@ impl Render for AurelionPill {
             .w_full()
             .h_full()
             .px_4()
-            .bg(rgba(palette.surface))
+            .bg(rgba(surface))
             .border_1()
             .border_color(rgba(palette.border))
             .rounded(px(self.state.appearance.radius))

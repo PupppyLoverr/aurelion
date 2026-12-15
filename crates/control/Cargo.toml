@@ -8,4 +8,5 @@ license.workspace = true
 aurelion-core = { path = "../core" }
 aurelion-semantic = { path = "../semantic" }
 enigo.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true

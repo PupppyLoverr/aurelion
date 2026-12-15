@@ -1,6 +1,10 @@
+pub mod ghost;
+
 use std::process::Command;
 use std::thread;
 use std::time::Duration;
+
+pub use ghost::{GhostController, GhostError};
 
 use aurelion_core::{DesktopAction, DesktopPlan, ScreenBounds};
 use aurelion_semantic::{Rect, SemanticGraph};
