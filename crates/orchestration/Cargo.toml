@@ -5,7 +5,9 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+aurelion-core = { path = "../core" }
 aurelion-integrations = { path = "../integrations" }
 aurelion-ui-model = { path = "../ui-model" }
 serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
