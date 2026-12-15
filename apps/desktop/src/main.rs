@@ -311,6 +311,13 @@ impl AurelionModel {
 
         let pending = Arc::clone(&self.pending_result);
         let openui_enabled = self.config.openui_enabled;
+        let active_harness = self.config.active_harness.clone();
+        let harness_profile = self
+            .config
+            .harnesses
+            .iter()
+            .find(|h| h.name == active_harness)
+            .cloned();
         let started = Instant::now();
         std::thread::spawn(move || {
             let semantic_context = capture_frontmost(1, 30)
@@ -330,19 +337,31 @@ impl AurelionModel {
                 })
                 .unwrap_or_default();
 
-            let base_url = std::env::var("AURELION_BASE_URL")
-                .unwrap_or_else(|_| "http://127.0.0.1:18080/v1".into());
-            let model = std::env::var("AURELION_MODEL").unwrap_or_else(|_| "qwen2.5-0.5b".into());
-            let mut llm = OpenAiCompatibleConfig::local_llama(base_url, model);
-            llm.api_key = std::env::var("AURELION_API_KEY").ok();
-            llm.system_prompt =
-                Some("You are Aurelion, a fast vision-free desktop agent. Be concise.".into());
-
             let full_prompt = format!(
                 "User request: {prompt}\nMemory: {memory_context}\nSemantic screen:\n{semantic_context}"
             );
+            let reply_result: Result<String, String> = if active_harness != "local-llama"
+                && let Some(profile) = harness_profile
+            {
+                profile
+                    .run(&full_prompt)
+                    .map(|res| res.text)
+                    .map_err(|err| format!("Harness '{active_harness}' failed: {err}"))
+            } else {
+                let base_url = std::env::var("AURELION_BASE_URL")
+                    .unwrap_or_else(|_| "http://127.0.0.1:18080/v1".into());
+                let model =
+                    std::env::var("AURELION_MODEL").unwrap_or_else(|_| "qwen2.5-0.5b".into());
+                let mut llm = OpenAiCompatibleConfig::local_llama(base_url, model);
+                llm.api_key = std::env::var("AURELION_API_KEY").ok();
+                llm.system_prompt =
+                    Some("You are Aurelion, a fast vision-free desktop agent. Be concise.".into());
+                llm.chat(&full_prompt).map_err(|err| {
+                    format!("Local model offline ({err}); start llama-server or connect a harness.")
+                })
+            };
             let elapsed = started.elapsed().as_secs_f32();
-            let outcome = match llm.chat(&full_prompt) {
+            let outcome = match reply_result {
                 Ok(reply) => {
                     let card = if openui_enabled {
                         parse_openui_lang(&reply).ok()
@@ -351,13 +370,7 @@ impl AurelionModel {
                     };
                     (reply, card, elapsed)
                 }
-                Err(err) => (
-                    format!(
-                        "Local model offline ({err}); start llama-server or connect a harness."
-                    ),
-                    None,
-                    elapsed,
-                ),
+                Err(err) => (err, None, elapsed),
             };
             if let Ok(mut slot) = pending.lock() {
                 *slot = Some(outcome);
@@ -829,10 +842,10 @@ impl Render for CardWindow {
                 .border_1()
                 .border_color(rgba(palette.border));
             for (idx, (id_name, short)) in [
+                ("devin", "Devin"),
                 ("local-llama", "Local"),
                 ("codex", "Codex"),
                 ("claude", "Claude"),
-                ("opencode", "OpenCode"),
                 ("pi", "Pi"),
             ]
             .into_iter()

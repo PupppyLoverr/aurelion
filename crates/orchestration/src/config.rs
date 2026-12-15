@@ -30,6 +30,16 @@ impl Default for AppConfig {
     }
 }
 
+fn resolve_devin_binary() -> PathBuf {
+    if let Some(home) = std::env::var_os("HOME") {
+        let local_bin = PathBuf::from(home).join(".local").join("bin").join("devin");
+        if local_bin.exists() {
+            return local_bin;
+        }
+    }
+    PathBuf::from("devin")
+}
+
 pub fn default_harnesses() -> Vec<HarnessProfile> {
     let profile = |name: &str, program: &str, arguments: &[&str]| HarnessProfile {
         name: name.into(),
@@ -40,6 +50,21 @@ pub fn default_harnesses() -> Vec<HarnessProfile> {
         environment: Default::default(),
     };
     vec![
+        HarnessProfile {
+            name: "devin".into(),
+            program: resolve_devin_binary(),
+            arguments: vec![
+                "--respect-workspace-trust".into(),
+                "false".into(),
+                "--model".into(),
+                "swe-2-1-medium".into(),
+                "-p".into(),
+                "{prompt}".into(),
+            ],
+            model: Some("swe-2-1-medium".into()),
+            working_directory: None,
+            environment: Default::default(),
+        },
         profile("codex", "codex", &["exec", "{prompt}"]),
         profile("claude", "claude", &["-p", "{prompt}"]),
         profile("antigravity", "antigravity", &["run", "{prompt}"]),
@@ -88,6 +113,7 @@ mod tests {
     #[test]
     fn default_config_includes_major_harnesses() {
         let config = AppConfig::default();
+        assert!(config.harnesses.iter().any(|h| h.name == "devin"));
         assert!(config.harnesses.iter().any(|h| h.name == "codex"));
         assert!(config.harnesses.iter().any(|h| h.name == "claude"));
         assert!(config.harnesses.iter().any(|h| h.name == "antigravity"));

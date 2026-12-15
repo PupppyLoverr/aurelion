@@ -115,7 +115,30 @@ fn handle_vm_cli(args: &[String]) -> Result<()> {
 }
 
 fn handle_ask_cli(args: &[String]) -> Result<()> {
-    let prompt = args.join(" ");
+    let mut harness_override: Option<String> = None;
+    let mut prompt_parts = Vec::new();
+    let mut idx = 0;
+    while idx < args.len() {
+        if args[idx] == "--harness" && idx + 1 < args.len() {
+            harness_override = Some(args[idx + 1].clone());
+            idx += 2;
+        } else {
+            prompt_parts.push(args[idx].as_str());
+            idx += 1;
+        }
+    }
+    let prompt = prompt_parts.join(" ");
+    let app_config = aurelion_orchestration::AppConfig::load_or_default(
+        &aurelion_orchestration::AppConfig::default_path(),
+    );
+    let selected = harness_override.unwrap_or(app_config.active_harness);
+    if selected != "local-llama"
+        && let Some(profile) = app_config.harnesses.iter().find(|h| h.name == selected)
+    {
+        let res = profile.run(&prompt)?;
+        println!("{}", res.text);
+        return Ok(());
+    }
     let base_url =
         std::env::var("AURELION_BASE_URL").unwrap_or_else(|_| "http://127.0.0.1:18080/v1".into());
     let model = std::env::var("AURELION_MODEL").unwrap_or_else(|_| "qwen2.5-0.5b".into());
